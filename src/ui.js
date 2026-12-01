@@ -91,7 +91,7 @@ export function createUI(React,store,win){
       h('div',{className:'lm-section-label'},h('div',null,h('span',{className:'lm-section-index'},'01'),h('strong',null,'文字效果')),h('span',null,'四个模块，独立开关，自由叠加')),
       h('div',{className:'lm-grid'},
         section('01','吐字节奏','决定文字何时出现。','rhythmEnabled',[
-          h(Toggle,{label:'异步匀速吐字',checked:config.bufferedOutput,onChange:value=>update({bufferedOutput:value})}),range('speed','吐字速度',30,180,5,' 字/秒'),range('punctuationPause','标点停顿',0,250,5,' ms'),
+          h(Toggle,{label:'异步匀速吐字',checked:config.bufferedOutput,onChange:value=>update({bufferedOutput:value})}),range('speed','吐字速度',30,180,5,' 字/秒'),
           range('catchUp','最大追赶延迟',100,1200,20,' ms',config.bufferedOutput?'匀速模式按字速释放，不压缩排队时间。':'突发长文本会自动加速，避免积压。'),
         ]),
         section('02','文字入场','决定每个字怎样落定。','revealEnabled',[
@@ -113,7 +113,7 @@ export function createUI(React,store,win){
       h('footer',{className:'lm-footer'},h('div',{className:'lm-footnote'},h('strong',null,'配置已自动保存在此浏览器'),h('p',null,'导出配置，随时带到另一台设备。')),
         h('div',{className:'lm-footer-actions'},h('button',{type:'button',onClick:exportConfig},'导出配置'),h('button',{type:'button',onClick:()=>file.current.click()},'导入配置'),h('button',{type:'button',onClick:()=>{store.reset();setMessage('已恢复流光默认效果。')}},'恢复默认'),h('input',{ref:file,type:'file',accept:'.json,application/json',hidden:true,onChange:importConfig,'aria-label':'导入 Lumina 配置'}))),
       h('p',{className:'lm-message',role:'status','aria-live':'polite'},message),
-      h('p',{className:'lm-version'},'dsh-lumina · 0.1.6'))
+      h('p',{className:'lm-version'},'dsh-lumina · 0.1.7'))
   }
   return {Page,Mark}
 }

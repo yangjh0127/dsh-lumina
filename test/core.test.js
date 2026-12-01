@@ -59,11 +59,11 @@ test('split chunks never separate a combining mark from its base', () => {
   appendText(state,'é',20,config)
   assert.deepEqual(activeGlyphs(state,20).map(x=>[x.text,x.start,x.end]),[['é',0,2]])
 })
-test('rhythm can be disabled independently and punctuation adds a configurable pause', () => {
+test('rhythm can be disabled independently and punctuation keeps ordinary spacing', () => {
   const state=createTimeline(), settings=normalizeSettings({speed:100,punctuationPause:80,catchUp:1000})
   appendText(state,'',0,settings)
   appendText(state,'字，字',100,settings)
-  assert.deepEqual(activeGlyphs(state,100).map(x=>x.at),[100,110,200])
+  assert.deepEqual(activeGlyphs(state,100).map(x=>x.at),[100,110,120])
   const fast=createTimeline(), noRhythm=normalizeSettings({rhythmEnabled:false})
   appendText(fast,'',0,noRhythm);appendText(fast,'字，字',100,noRhythm)
   assert.deepEqual(activeGlyphs(fast,100).map(x=>x.at),[100,100,100])
@@ -78,12 +78,12 @@ test('custom colors and per-part controls are validated without retaining unknow
   assert.equal(value.glowEnabled,false)
   assert.equal('unknown' in value,false)
 })
-test('punctuation pause survives separate network chunks',()=>{
+test('old punctuation settings do not delay separate network chunks',()=>{
   const state=createTimeline(),settings=normalizeSettings({speed:100,punctuationPause:80,catchUp:1000})
   appendText(state,'',0,settings)
   appendText(state,'字，',100,settings)
   appendText(state,'字，字',120,settings)
-  assert.equal(activeGlyphs(state,120).at(-1).at,200)
+  assert.equal(activeGlyphs(state,120).at(-1).at,120)
 })
 test('context-sensitive words animate as whole runs and preserve their time across chunks',()=>{
   const state=createTimeline(),settings=normalizeSettings({speed:100})
@@ -97,4 +97,12 @@ test('context-sensitive words animate as whole runs and preserve their time acro
   const arabic=createTimeline()
   appendText(arabic,'',0,settings);appendText(arabic,'سلام',100,settings)
   assert.deepEqual(activeGlyphs(arabic,100).map(x=>x.text),['سلام'])
+})
+test('extending a live word preserves its glyph object and color identity',()=>{
+ const state=createTimeline(),settings=normalizeSettings({});appendText(state,'',0,settings);appendText(state,'off',10,settings);const glyph=state.glyphs[0]
+ appendText(state,'office',40,settings);assert.equal(state.glyphs[0],glyph);assert.equal(glyph.text,'office');assert.equal(glyph.at,10)
+})
+test('letters after a long pause animate only the new suffix, without relighting the old word',()=>{
+ const state=createTimeline(),settings=normalizeSettings({});appendText(state,'',0,settings);appendText(state,'office',10,settings);activeGlyphs(state,2000);appendText(state,'officer',2000,settings);assert.deepEqual(state.glyphs.map(g=>g.text),['r']);assert.equal(state.glyphs[0].start,6)
+ const tail=state.glyphs[0];appendText(state,'officers',2030,settings);assert.equal(state.glyphs[0],tail);assert.equal(tail.text,'rs');assert.equal(tail.at,2000)
 })

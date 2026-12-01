@@ -1,7 +1,11 @@
 import {normalizeSettings} from './core.js'
+import {NON_BODY,isResponseBody} from './output-scope.js'
 const ROOT='[data-streaming="true"],[data-lumina-buffering]'
-const SKIP='script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer],[data-lumina-buffer-ui]'
-const BLOCK='p,h1,h2,h3,h4,h5,h6,pre,ul,ol,li,blockquote,table,thead,tbody,tfoot,tr,td,th,caption,hr,figure,details,math,mjx-container,.katex'
+const SKIP=NON_BODY+',script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer],[data-lumina-buffer-ui]'
+const ATOMIC='hr,img,svg,canvas,video,audio,iframe,object,embed,math,mjx-container,.katex'
+const META='[data-code-block-banner],[data-text-interaction-exclude]'
+const MARKDOWN='[class*="markdown"],[data-markdown-variant="default"]'
+const body=element=>isResponseBody(element)&&!element.closest(SKIP)
 const segmenter=new Intl.Segmenter(undefined,{granularity:'grapheme'})
 /** A reversible presentation queue; native text nodes retain their complete received source here. */
 export function attachOutputBuffer(doc,options={}){
@@ -43,17 +47,24 @@ export function attachOutputBuffer(doc,options={}){
  }
  function cleanup(state){restore(state);roots.delete(state.root)}
  function snapshot(state,baseline=false){
-  const entries=[],nodes=new Map(),blocks=new Map(),walker=doc.createTreeWalker(state.root,5)
+  const entries=[],nodes=new Map(),blocks=new Map(),walker=doc.createTreeWalker(state.root,5,{acceptNode(node){if(node.nodeType===1&&node.matches(ROOT)&&node!==state.root)return 2;const element=node.nodeType===1?node:node.parentElement;if(element?.closest(SKIP+','+META)||element?.parentElement?.closest(ATOMIC))return 2;return 1}})
+  const mixed=new Set()
+  for(const live of state.root.querySelectorAll(NON_BODY))for(let parent=live.parentElement;parent&&parent!==state.root;parent=parent.parentElement)mixed.add(parent)
   let node,source=''
   while((node=walker.nextNode())){
-   if(node.nodeType===1){if(node.closest(SKIP))continue;if(node.matches(BLOCK))blocks.set(node,{start:source.length,end:source.length});if(node.matches('hr')){blocks.set(node,{start:source.length,end:source.length+1});source+='\ufffc'}continue}
-   if(!read(node)&&!state.nodes.has(node)||node.parentElement?.closest(SKIP))continue
+   if(node.nodeType===1){
+    if(!body(node))continue
+    // Gate every content container, including renderer wrappers and inline decorations.
+    // Markdown roots and mixed live-output containers must never hide their realtime children.
+    if(!node.matches(MARKDOWN)&&!mixed.has(node))blocks.set(node,{start:source.length,end:source.length})
+    if(node.matches(ATOMIC)){blocks.set(node,{start:source.length,end:source.length+1});source+='\ufffc'}
+    continue
+   }
+   if(!read(node)&&!state.nodes.has(node)||!body(node.parentElement)||node.parentElement?.closest('button'))continue
    const previous=state.nodes.get(node)
    const value=previous&&read(node)===previous.rendered?previous.source:read(node)
    const entry={node,source:value,rendered:read(node),start:source.length,end:source.length+value.length};entries.push(entry);nodes.set(node,entry);source+=value
-   for(let parent=node.parentElement;parent&&parent!==state.root;parent=parent.parentElement)if(parent.matches(BLOCK)){
-    const bounds=blocks.get(parent);if(bounds)bounds.end=entry.end;else blocks.set(parent,{start:entry.start,end:entry.end})
-   }
+
   }
   for(const element of state.blocks.keys())if(!blocks.has(element))revealBlock(element)
   for(const [node,entry] of state.nodes)if(!nodes.has(node)){if(read(node)===entry.rendered)write(node,entry.source);unpatch(node)}
@@ -76,12 +87,14 @@ export function attachOutputBuffer(doc,options={}){
  function discover(root,baseline=false){
   if(!root.isConnected||root.closest(SKIP))return
   if(roots.has(root)){snapshot(roots.get(root));return}
-  const state={root,source:'',entries:[],nodes:new Map(),blocks:new Map(),boundaries:[],lastBoundary:0,visible:0,index:0,credit:0,last:now(),pauseUntil:0,lastEmit:0,timer:0,bypass:false}
+  const state={root,source:'',entries:[],nodes:new Map(),blocks:new Map(),boundaries:[],lastBoundary:0,visible:0,index:0,credit:0,last:now(),lastEmit:0,timer:0,bypass:false}
   roots.set(root,state);snapshot(state,baseline)
  }
  function finish(state){
   if(state.root.matches('[data-streaming="true"]')){win.clearTimeout(state.timer);state.timer=0;state.root.removeAttribute('data-lumina-buffering');return}
-  if(!state.timer)state.timer=win.setTimeout(()=>cleanup(state),Math.max(config.duration,config.colorDuration,config.glowDuration)+40)
+  const tail=Math.max(config.duration,config.colorDuration,config.glowDuration)+40
+  if(enabled()&&!state.bypass&&state.lastEmit&&now()-state.lastEmit<tail)state.root.setAttribute('data-lumina-buffering','')
+  if(!state.timer)state.timer=win.setTimeout(()=>cleanup(state),tail)
  }
  function schedule(){if(disposed||frame||doc.hidden||!doc.getSelection()?.isCollapsed)return;for(const state of roots.values())if(pending(state)&&!state.bypass){frame=win.requestAnimationFrame(tick);break}}
  function tick(){
@@ -91,12 +104,10 @@ export function attachOutputBuffer(doc,options={}){
    if(!state.root.isConnected){cleanup(state);continue}
    if(!pending(state)||state.bypass){finish(state);continue}
    const elapsed=Math.max(0,Math.min(100,time-state.last));state.last=time
-   if(time<state.pauseUntil){state.credit=Math.min(state.credit,1);continue}
    state.credit+=elapsed*config.speed/1000
    let changed=false
    while(state.credit>=1&&pending(state)){
-    const previous=state.visible;state.visible=state.boundaries[state.index++];state.credit-=1;changed=true
-    if(/[，。！？；、,.!?;:：\n]/u.test(state.source.slice(previous,state.visible))&&config.punctuationPause){state.pauseUntil=time+config.punctuationPause;state.credit=0;break}
+    state.visible=state.boundaries[state.index++];state.credit-=1;changed=true
    }
    if(changed){state.lastEmit=time;render(state)}
    if(!pending(state)){state.credit=0;finish(state)}

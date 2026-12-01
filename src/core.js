@@ -1,6 +1,6 @@
 export const DEFAULTS = Object.freeze({
   enabled:true,mode:'glow',speed:90,intensity:65,smoothScroll:true,scrollDuration:180,smoothFollow:true,followDuration:240,
-  rhythmEnabled:true,bufferedOutput:true,catchUp:300,punctuationPause:45,
+  rhythmEnabled:true,bufferedOutput:true,catchUp:300,
   revealEnabled:true,duration:340,offsetY:3,blur:2,easing:'ease-out',
   colorEnabled:true,colorMode:'gradient',colorA:'#7c8cff',colorB:'#c084fc',colorC:'#f0a6db',colorDuration:550,colorSpread:12,
   glowEnabled:true,glowRadius:10,glowDuration:600,glowStrength:60,
@@ -29,7 +29,7 @@ export function normalizeSettings(input) {
   }
   for (const key of ['rhythmEnabled','revealEnabled','colorEnabled','glowEnabled','smoothScroll','smoothFollow','bufferedOutput']) result[key]=typeof value[key]==='boolean'?value[key]:DEFAULTS[key]
   for (const [key,min,max] of [
-    ['followDuration',80,600],['scrollDuration',80,400],['catchUp',100,1200],['punctuationPause',0,250],['duration',80,1200],['offsetY',0,16],['blur',0,8],
+    ['followDuration',80,600],['scrollDuration',80,400],['catchUp',100,1200],['duration',80,1200],['offsetY',0,16],['blur',0,8],
     ['colorDuration',100,1600],['colorSpread',2,40],['glowRadius',0,24],['glowDuration',100,1600],['glowStrength',0,100],
   ]) result[key]=clamp(value[key],min,max,DEFAULTS[key])
   result.easing=['linear','ease-out','ease-in-out'].includes(value.easing)?value.easing:DEFAULTS.easing
@@ -58,18 +58,22 @@ export function appendText(state,text,now,settings) {
   const added=parts.filter(part=>offset+part.index+part.segment.length>previousLength)
   activeGlyphs(state,now)
   // If a chunk completes a combining sequence, recolor the entire grapheme.
-  const start=added[0] ? offset+added[0].index : previousLength
-  const previousRun=state.glyphs.find(glyph=>glyph.start===start)
+  const runStart=added[0] ? offset+added[0].index : previousLength
+  const previousRun=state.glyphs.find(glyph=>glyph.start===runStart)??state.glyphs.find(glyph=>glyph.start>runStart&&glyph.end===previousLength)
+  const start=previousRun?.start??Math.max(runStart,previousLength)
   state.glyphs=state.glyphs.filter(glyph=>glyph.end<=start)
   const spacing=settings.rhythmEnabled ? 1000/settings.speed : 0
   let cursor=settings.rhythmEnabled?Math.max(now,state.nextAt):now
   const duration=Math.max(settings.revealEnabled?settings.duration:0,settings.colorEnabled?settings.colorDuration:0,settings.glowEnabled?settings.glowDuration:0)
   for (const part of added) {
     const extending=part.joined&&offset+part.index<previousLength
-    // A shaped word keeps its original animation time as network chunks extend it.
-    // Once its animation has expired, extensions stay native instead of replaying it.
-    if(!extending||previousRun||part.count===1)state.glyphs.push({text:part.segment,start:offset+part.index,end:offset+part.index+part.segment.length,at:extending&&previousRun?previousRun.at:cursor,duration})
-    cursor+=spacing*part.count+(settings.rhythmEnabled&&/[，。！？；、,.!?;:：\n]/u.test(part.segment)?settings.punctuationPause:0)
+    // Preserve the live shaped run; after it has faded, only the newly received suffix lights up.
+    const end=offset+part.index+part.segment.length
+    if(extending&&previousRun){previousRun.text=part.segment.slice(previousRun.start-offset-part.index);previousRun.end=end;state.glyphs.push(previousRun)}
+    else {const start=extending&&part.count>1?previousLength:offset+part.index;state.glyphs.push({text:part.segment.slice(start-offset-part.index),start,end,at:cursor,duration})}
+    const count=extending?[...segmenter.segment(part.segment.slice(previousLength-offset-part.index))].length:part.count
+    cursor+=spacing*count
+
   }
   // Compress future work rather than accumulating a visible typing backlog.
   const future=state.glyphs.filter(glyph=>glyph.at>now)

@@ -1,4 +1,4 @@
-/* dsh-lumina 0.1.6 | MIT | generated from src/ */
+/* dsh-lumina 0.1.7 | MIT | generated from src/ */
 (() => {
   // src/core.js
   var DEFAULTS = Object.freeze({
@@ -13,7 +13,6 @@
     rhythmEnabled: true,
     bufferedOutput: true,
     catchUp: 300,
-    punctuationPause: 45,
     revealEnabled: true,
     duration: 340,
     offsetY: 3,
@@ -60,7 +59,6 @@
       ["followDuration", 80, 600],
       ["scrollDuration", 80, 400],
       ["catchUp", 100, 1200],
-      ["punctuationPause", 0, 250],
       ["duration", 80, 1200],
       ["offsetY", 0, 16],
       ["blur", 0, 8],
@@ -100,16 +98,26 @@
     const parts = visualParts(text.slice(offset));
     const added = parts.filter((part) => offset + part.index + part.segment.length > previousLength);
     activeGlyphs(state, now);
-    const start = added[0] ? offset + added[0].index : previousLength;
-    const previousRun = state.glyphs.find((glyph) => glyph.start === start);
+    const runStart = added[0] ? offset + added[0].index : previousLength;
+    const previousRun = state.glyphs.find((glyph) => glyph.start === runStart) ?? state.glyphs.find((glyph) => glyph.start > runStart && glyph.end === previousLength);
+    const start = previousRun?.start ?? Math.max(runStart, previousLength);
     state.glyphs = state.glyphs.filter((glyph) => glyph.end <= start);
     const spacing = settings.rhythmEnabled ? 1e3 / settings.speed : 0;
     let cursor = settings.rhythmEnabled ? Math.max(now, state.nextAt) : now;
     const duration = Math.max(settings.revealEnabled ? settings.duration : 0, settings.colorEnabled ? settings.colorDuration : 0, settings.glowEnabled ? settings.glowDuration : 0);
     for (const part of added) {
       const extending = part.joined && offset + part.index < previousLength;
-      if (!extending || previousRun || part.count === 1) state.glyphs.push({ text: part.segment, start: offset + part.index, end: offset + part.index + part.segment.length, at: extending && previousRun ? previousRun.at : cursor, duration });
-      cursor += spacing * part.count + (settings.rhythmEnabled && /[，。！？；、,.!?;:：\n]/u.test(part.segment) ? settings.punctuationPause : 0);
+      const end = offset + part.index + part.segment.length;
+      if (extending && previousRun) {
+        previousRun.text = part.segment.slice(previousRun.start - offset - part.index);
+        previousRun.end = end;
+        state.glyphs.push(previousRun);
+      } else {
+        const start2 = extending && part.count > 1 ? previousLength : offset + part.index;
+        state.glyphs.push({ text: part.segment.slice(start2 - offset - part.index), start: start2, end, at: cursor, duration });
+      }
+      const count = extending ? [...segmenter.segment(part.segment.slice(previousLength - offset - part.index))].length : part.count;
+      cursor += spacing * count;
     }
     const future = state.glyphs.filter((glyph) => glyph.at > now);
     const last = future.at(-1)?.at ?? now;
@@ -119,10 +127,194 @@
     state.lastBoundary = parts.length ? offset + parts.at(-1).index : 0;
   }
 
+  // src/images.js
+  var SCOPE = '[data-chat-flow],[data-streaming="true"],[data-lumina-buffering]';
+  var HIDDEN = "[hidden],[data-lumina-queued],[data-lumina-cell-queued]";
+  function attachImageSkeletons(doc, options = {}) {
+    const win = doc.defaultView, images = /* @__PURE__ */ new Map();
+    let config = normalizeSettings(options.settings), frame = 0, disposed = false;
+    const style = doc.createElement("style");
+    style.textContent = `[data-lumina-image-loading]{color:transparent!important}[data-lumina-image-unsized]{width:240px;max-width:100%;height:144px;object-fit:contain}.lumina-image-layer{position:fixed;inset:0;pointer-events:none;z-index:8;overflow:hidden;contain:strict}.lumina-image-skeleton{position:absolute;overflow:hidden;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-label-primary,#7c8294) 14%,var(--dsw-alias-bg-base,#f5f6fa));contain:strict}.lumina-image-skeleton::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(100deg,transparent 15%,color-mix(in srgb,var(--dsw-alias-bg-base,#fff) 70%,transparent) 50%,transparent 85%);animation:lumina-image-shimmer 1.5s ease-in-out infinite}.lumina-image-skeleton[data-state=error]{display:grid;place-items:center;font:12px/1.5 sans-serif;color:var(--dsw-alias-label-secondary,#777)}.lumina-image-skeleton[data-state=error]::after{display:none}@keyframes lumina-image-shimmer{to{transform:translateX(100%)}}@media(prefers-reduced-motion:reduce){.lumina-image-skeleton::after{animation:none;transform:none}}`;
+    doc.head.append(style);
+    const layer = doc.createElement("div");
+    layer.className = "lumina-image-layer";
+    layer.dataset.luminaLayer = "images";
+    layer.setAttribute("aria-hidden", "true");
+    doc.body.append(layer);
+    const resize = win.ResizeObserver ? new win.ResizeObserver(() => schedule()) : null;
+    function remove(img) {
+      const state = images.get(img);
+      if (!state) return;
+      state.overlay.remove();
+      images.delete(img);
+      resize?.unobserve(img);
+      img.removeAttribute("data-lumina-image-loading");
+      img.removeAttribute("data-lumina-image-unsized");
+      if (!images.size && frame) {
+        win.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    }
+    function track(img, reset = false) {
+      if (disposed || !config.enabled || !img.isConnected || !img.closest(SCOPE) || !img.getAttribute("src") && !img.getAttribute("srcset") && !img.currentSrc && !img.closest("picture")?.querySelector("source[srcset]")) {
+        remove(img);
+        return;
+      }
+      if (img.complete && img.naturalWidth > 0) {
+        remove(img);
+        return;
+      }
+      let state = images.get(img);
+      if (!state) {
+        const overlay = doc.createElement("div");
+        overlay.className = "lumina-image-skeleton";
+        overlay.dataset.luminaImageSkeleton = "";
+        overlay.style.display = "none";
+        layer.append(overlay);
+        state = { overlay, error: img.complete && img.naturalWidth === 0 };
+        images.set(img, state);
+        resize?.observe(img);
+      }
+      if (reset) state.error = false;
+      img.setAttribute("data-lumina-image-loading", "");
+      schedule();
+    }
+    function scan(node) {
+      if (node.nodeType !== 1 || node.closest("[data-lumina-layer]")) return;
+      if (node.matches("img")) track(node);
+      for (const img of node.querySelectorAll("img")) track(img);
+    }
+    function schedule() {
+      if (disposed || frame || doc.hidden || !images.size) return;
+      frame = win.requestAnimationFrame(paint);
+    }
+    function paint() {
+      frame = 0;
+      for (const [img, state] of images) {
+        if (!img.isConnected || !img.closest(SCOPE) || img.complete && img.naturalWidth > 0) {
+          remove(img);
+          continue;
+        }
+        const overlay = state.overlay;
+        if (img.closest(HIDDEN)) {
+          overlay.style.display = "none";
+          continue;
+        }
+        let rect = img.getBoundingClientRect(), css = win.getComputedStyle(img);
+        if (css.display === "none" || css.visibility === "hidden" || Number(css.opacity || 1) === 0) {
+          overlay.style.display = "none";
+          continue;
+        }
+        if (!img.hasAttribute("width") && !img.hasAttribute("height") && !img.style.width && !img.style.height && (rect.width < 32 || rect.height < 32) && !img.hasAttribute("data-lumina-image-unsized")) {
+          img.setAttribute("data-lumina-image-unsized", "");
+          rect = img.getBoundingClientRect();
+        }
+        let left = Math.max(0, rect.left), top = Math.max(0, rect.top), right = Math.min(win.innerWidth, rect.right), bottom = Math.min(win.innerHeight, rect.bottom);
+        for (let parent = img.parentElement; parent && parent !== doc.body; parent = parent.parentElement) {
+          const computed = win.getComputedStyle(parent);
+          if (computed.display === "none" || computed.visibility === "hidden" || Number(computed.opacity || 1) === 0) {
+            right = left;
+            break;
+          }
+          if (/auto|scroll|hidden|clip/.test(computed.overflow + computed.overflowX + computed.overflowY)) {
+            const bounds = parent.getBoundingClientRect();
+            left = Math.max(left, bounds.left);
+            top = Math.max(top, bounds.top);
+            right = Math.min(right, bounds.right);
+            bottom = Math.min(bottom, bounds.bottom);
+          }
+        }
+        overlay.dataset.state = state.error ? "error" : "loading";
+        overlay.textContent = state.error ? "\u56FE\u7247\u52A0\u8F7D\u5931\u8D25" : "";
+        Object.assign(overlay.style, { display: right > left && bottom > top ? state.error ? "grid" : "block" : "none", left: `${left}px`, top: `${top}px`, width: `${Math.max(0, right - left)}px`, height: `${Math.max(0, bottom - top)}px` });
+      }
+    }
+    const observer = new win.MutationObserver((records) => {
+      for (const record of records) {
+        const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (element?.closest("[data-lumina-layer]")) continue;
+        if (record.type === "attributes") {
+          if (element.matches("img") && ["src", "srcset", "sizes"].includes(record.attributeName)) track(element, true);
+          else if (element.matches("source") && element.closest("picture")) for (const img of element.closest("picture").querySelectorAll("img")) track(img, true);
+          else schedule();
+        } else {
+          for (const node of record.addedNodes) scan(node);
+          if (element?.matches("picture")) for (const img of element.querySelectorAll("img")) track(img, true);
+        }
+      }
+      for (const img of images.keys()) if (!img.isConnected) remove(img);
+    });
+    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset", "sizes", "class", "hidden", "data-lumina-queued", "data-lumina-cell-queued"] });
+    const loaded = (event) => {
+      if (event.target?.matches?.("img")) {
+        if (event.target.naturalWidth > 0) remove(event.target);
+        else track(event.target);
+      }
+    }, failed = (event) => {
+      const img = event.target;
+      if (!img?.matches?.("img")) return;
+      track(img);
+      const state = images.get(img);
+      if (state) {
+        state.error = true;
+        schedule();
+      }
+    }, visibility = () => {
+      if (doc.hidden) {
+        if (frame) win.cancelAnimationFrame(frame);
+        frame = 0;
+        layer.style.display = "none";
+      } else {
+        layer.style.display = "";
+        schedule();
+      }
+    };
+    doc.addEventListener("load", loaded, true);
+    doc.addEventListener("error", failed, true);
+    doc.addEventListener("scroll", schedule, { capture: true, passive: true });
+    doc.addEventListener("visibilitychange", visibility);
+    win.addEventListener("resize", refresh, { passive: true });
+    function refresh() {
+      if (config.enabled) scan(doc.body);
+      schedule();
+    }
+    scan(doc.body);
+    return { configure(value) {
+      config = normalizeSettings(value);
+      if (!config.enabled) for (const img of [...images.keys()]) remove(img);
+      else scan(doc.body);
+    }, dispose() {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      resize?.disconnect();
+      if (frame) win.cancelAnimationFrame(frame);
+      frame = 0;
+      for (const img of [...images.keys()]) remove(img);
+      layer.remove();
+      style.remove();
+      doc.removeEventListener("load", loaded, true);
+      doc.removeEventListener("error", failed, true);
+      doc.removeEventListener("scroll", schedule, true);
+      doc.removeEventListener("visibilitychange", visibility);
+      win.removeEventListener("resize", refresh);
+    } };
+  }
+
+  // src/output-scope.js
+  var TOOL = "[data-chat-call-id],[data-tool],.ztWv_q_callRow";
+  var AUXILIARY = '[data-chat-flow-kind="command"],[data-chat-flow-kind="manual-compaction"],[data-chat-flow-kind="context"],[data-chat-flow-kind="compaction"],[data-chat-flow-kind="turn-error"],[data-chat-flow-kind="turn-max-tokens"],[data-chat-flow-kind="unknown"],[data-process-activity],[data-context-summary],[data-generation-continuation]';
+  var REALTIME_OBJECT = TOOL + "," + AUXILIARY;
+  var NON_BODY = REALTIME_OBJECT + ',[data-variant="think"],[data-chat-group-part="reasoning"],[data-turn-process-inline],.lcKema_summary,[data-markdown-variant="compact"]';
+  var isResponseBody = (element) => Boolean(element?.closest('[class*="markdown"],[data-markdown-variant="default"]')) && !element.closest(NON_BODY);
+
   // src/buffer.js
   var ROOT = '[data-streaming="true"],[data-lumina-buffering]';
-  var SKIP = 'script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer],[data-lumina-buffer-ui]';
-  var BLOCK = "p,h1,h2,h3,h4,h5,h6,pre,ul,ol,li,blockquote,table,thead,tbody,tfoot,tr,td,th,caption,hr,figure,details,math,mjx-container,.katex";
+  var SKIP = NON_BODY + ',script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer],[data-lumina-buffer-ui]';
+  var ATOMIC = "hr,img,svg,canvas,video,audio,iframe,object,embed,math,mjx-container,.katex";
+  var META = "[data-code-block-banner],[data-text-interaction-exclude]";
+  var MARKDOWN = '[class*="markdown"],[data-markdown-variant="default"]';
+  var body = (element) => isResponseBody(element) && !element.closest(SKIP);
   var segmenter2 = new Intl.Segmenter(void 0, { granularity: "grapheme" });
   function attachOutputBuffer(doc, options = {}) {
     const win = doc.defaultView, now = options.now ?? (() => win.performance.now()), roots = /* @__PURE__ */ new Map();
@@ -236,30 +428,32 @@
       roots.delete(state.root);
     }
     function snapshot(state, baseline = false) {
-      const entries = [], nodes = /* @__PURE__ */ new Map(), blocks = /* @__PURE__ */ new Map(), walker = doc.createTreeWalker(state.root, 5);
+      const entries = [], nodes = /* @__PURE__ */ new Map(), blocks = /* @__PURE__ */ new Map(), walker = doc.createTreeWalker(state.root, 5, { acceptNode(node2) {
+        if (node2.nodeType === 1 && node2.matches(ROOT) && node2 !== state.root) return 2;
+        const element = node2.nodeType === 1 ? node2 : node2.parentElement;
+        if (element?.closest(SKIP + "," + META) || element?.parentElement?.closest(ATOMIC)) return 2;
+        return 1;
+      } });
+      const mixed = /* @__PURE__ */ new Set();
+      for (const live of state.root.querySelectorAll(NON_BODY)) for (let parent = live.parentElement; parent && parent !== state.root; parent = parent.parentElement) mixed.add(parent);
       let node, source = "";
       while (node = walker.nextNode()) {
         if (node.nodeType === 1) {
-          if (node.closest(SKIP)) continue;
-          if (node.matches(BLOCK)) blocks.set(node, { start: source.length, end: source.length });
-          if (node.matches("hr")) {
+          if (!body(node)) continue;
+          if (!node.matches(MARKDOWN) && !mixed.has(node)) blocks.set(node, { start: source.length, end: source.length });
+          if (node.matches(ATOMIC)) {
             blocks.set(node, { start: source.length, end: source.length + 1 });
             source += "\uFFFC";
           }
           continue;
         }
-        if (!read(node) && !state.nodes.has(node) || node.parentElement?.closest(SKIP)) continue;
+        if (!read(node) && !state.nodes.has(node) || !body(node.parentElement) || node.parentElement?.closest("button")) continue;
         const previous = state.nodes.get(node);
         const value = previous && read(node) === previous.rendered ? previous.source : read(node);
         const entry = { node, source: value, rendered: read(node), start: source.length, end: source.length + value.length };
         entries.push(entry);
         nodes.set(node, entry);
         source += value;
-        for (let parent = node.parentElement; parent && parent !== state.root; parent = parent.parentElement) if (parent.matches(BLOCK)) {
-          const bounds = blocks.get(parent);
-          if (bounds) bounds.end = entry.end;
-          else blocks.set(parent, { start: entry.start, end: entry.end });
-        }
       }
       for (const element of state.blocks.keys()) if (!blocks.has(element)) revealBlock(element);
       for (const [node2, entry] of state.nodes) if (!nodes.has(node2)) {
@@ -319,7 +513,7 @@
         snapshot(roots.get(root));
         return;
       }
-      const state = { root, source: "", entries: [], nodes: /* @__PURE__ */ new Map(), blocks: /* @__PURE__ */ new Map(), boundaries: [], lastBoundary: 0, visible: 0, index: 0, credit: 0, last: now(), pauseUntil: 0, lastEmit: 0, timer: 0, bypass: false };
+      const state = { root, source: "", entries: [], nodes: /* @__PURE__ */ new Map(), blocks: /* @__PURE__ */ new Map(), boundaries: [], lastBoundary: 0, visible: 0, index: 0, credit: 0, last: now(), lastEmit: 0, timer: 0, bypass: false };
       roots.set(root, state);
       snapshot(state, baseline);
     }
@@ -330,7 +524,9 @@
         state.root.removeAttribute("data-lumina-buffering");
         return;
       }
-      if (!state.timer) state.timer = win.setTimeout(() => cleanup(state), Math.max(config.duration, config.colorDuration, config.glowDuration) + 40);
+      const tail = Math.max(config.duration, config.colorDuration, config.glowDuration) + 40;
+      if (enabled() && !state.bypass && state.lastEmit && now() - state.lastEmit < tail) state.root.setAttribute("data-lumina-buffering", "");
+      if (!state.timer) state.timer = win.setTimeout(() => cleanup(state), tail);
     }
     function schedule() {
       if (disposed || frame || doc.hidden || !doc.getSelection()?.isCollapsed) return;
@@ -354,22 +550,12 @@
         }
         const elapsed = Math.max(0, Math.min(100, time - state.last));
         state.last = time;
-        if (time < state.pauseUntil) {
-          state.credit = Math.min(state.credit, 1);
-          continue;
-        }
         state.credit += elapsed * config.speed / 1e3;
         let changed = false;
         while (state.credit >= 1 && pending(state)) {
-          const previous = state.visible;
           state.visible = state.boundaries[state.index++];
           state.credit -= 1;
           changed = true;
-          if (/[，。！？；、,.!?;:：\n]/u.test(state.source.slice(previous, state.visible)) && config.punctuationPause) {
-            state.pauseUntil = time + config.punctuationPause;
-            state.credit = 0;
-            break;
-          }
         }
         if (changed) {
           state.lastEmit = time;
@@ -687,38 +873,90 @@
   }
 
   // src/rich.js
-  var SCOPE = '[data-chat-flow],[data-streaming="true"]';
+  var SCOPE2 = '[data-chat-flow],[data-streaming="true"],[data-lumina-buffering]';
   var INERT = 'script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer]';
-  var GROUP = 'code,pre,math,mjx-container,.katex,svg,img,canvas,video,kbd,samp,button,[data-markdown-variant="compact"]';
+  var GROUP = AUXILIARY + ',code,pre,math,mjx-container,.katex,svg,img,canvas,video,kbd,samp,button,[data-markdown-variant="compact"]';
   function attachRichGlow(doc, options = {}) {
     const win = doc.defaultView, nativeData = Object.getOwnPropertyDescriptor(win.CharacterData.prototype, "data"), media = win.matchMedia?.("(prefers-reduced-motion: reduce)");
     let config = normalizeSettings(options.settings), disposed = false;
-    const active = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new WeakSet();
-    for (const scope of doc.querySelectorAll(SCOPE)) for (const element of scope.querySelectorAll("*")) seen.add(element);
+    const active = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new WeakSet(), snapshots = /* @__PURE__ */ new WeakMap(), callSnapshots = /* @__PURE__ */ new Map(), glyphCodeOwners = /* @__PURE__ */ new WeakSet();
+    for (const scope of doc.querySelectorAll(SCOPE2)) for (const element of scope.querySelectorAll("*")) seen.add(element);
     function clear() {
-      for (const animation of active.values()) animation.cancel();
+      for (const state of active.values()) {
+        win.clearTimeout(state.timer);
+        state.animation.cancel();
+        state.reveal?.cancel();
+      }
       active.clear();
     }
     function permitted() {
       return config.enabled && !doc.hidden && !media?.matches && (doc.getSelection()?.isCollapsed ?? true);
     }
     function target(element) {
-      if (!element?.closest(SCOPE) || element.closest(INERT)) return null;
+      if (!element?.closest(SCOPE2) || element.closest(INERT) || element.closest("[data-lumina-queued],[data-lumina-cell-queued]")) return null;
+      if (element.closest('.lcKema_summary[data-streaming="true"]')) return null;
+      const tool = element.closest(TOOL);
+      if (tool?.animate) return tool;
+      const code = element.closest("code,pre");
+      if (code && !element.closest(AUXILIARY) && element.closest('[class*="markdown"],[data-markdown-variant="compact"]') && win.CSS?.highlights && win.Highlight && win.Intl?.Segmenter) {
+        const owner2 = code.closest(".md-code-block") ?? code.closest("pre") ?? code.closest("p,li,td,th") ?? code;
+        if (element.closest('[data-streaming="true"],[data-lumina-buffering],[data-chat-flow-kind="assistant-step"]') || glyphCodeOwners.has(owner2)) {
+          glyphCodeOwners.add(owner2);
+          return null;
+        }
+      }
       const special = element.closest(GROUP);
+      if (special?.matches('[data-markdown-variant="compact"]') && element.closest('[data-streaming="true"],[data-lumina-buffering]')) return null;
       const formula = element.closest(".katex,math,mjx-container,svg");
       if (!special && !formula && element.closest('[class*="markdown"]')) return null;
-      const value = formula ?? special ?? element;
+      let value = formula ?? special ?? element;
+      if (value.matches("pre") && value.querySelector("code")) value = value.querySelector("code");
+      if (value.matches("[data-streaming],[data-lumina-buffering]") && !special && !formula) return null;
       if (value.matches(INERT) || !value.animate) return null;
       return value;
     }
+    function owner(element) {
+      return element.matches("code") ? element.closest(".md-code-block") ?? element : element;
+    }
+    function callKey(element) {
+      const row = element.closest("[data-chat-call-id]");
+      return row ? row.getAttribute("data-chat-call-id") + ":" + (element === row ? "row" : element.getAttribute("data-tool") ?? element.tagName) : null;
+    }
+    function remember(element, content) {
+      snapshots.set(owner(element), content);
+      const key = callKey(element);
+      if (key) {
+        callSnapshots.set(key, content);
+        if (callSnapshots.size > 512) callSnapshots.delete(callSnapshots.keys().next().value);
+      }
+    }
+    function signature(element) {
+      const states = [element, ...element.querySelectorAll("[data-state],[aria-busy],[data-error],[data-process-activity]")].map((node) => ["data-state", "aria-busy", "data-error", "data-process-activity"].map((key) => node.getAttribute(key)));
+      return JSON.stringify([element.textContent, element.getAttribute("src"), element.currentSrc ?? "", element.naturalWidth ?? 0, states]);
+    }
     function pulse(element) {
       if (!permitted() || !element.isConnected) return;
+      const content = signature(element);
+      const previous = snapshots.get(owner(element)) ?? callSnapshots.get(callKey(element));
+      if (previous === content) {
+        seen.add(element);
+        return;
+      }
+      remember(element, content);
       const fresh = !seen.has(element);
       seen.add(element);
+      const running = active.get(element);
+      if (running) {
+        running.animation.pause?.();
+        win.clearTimeout(running.timer);
+        running.timer = win.setTimeout(() => {
+          running.timer = 0;
+          if (active.get(element) === running) running.animation.play?.();
+        }, 120);
+        return;
+      }
       const strength = config.intensity / 100;
       if (!config.glowEnabled && !config.colorEnabled && (!config.revealEnabled || !fresh)) return;
-      active.get(element)?.cancel();
-      active.delete(element);
       const css = win.getComputedStyle(element);
       if (css.display === "none" || css.visibility === "hidden") return;
       const original = css.filter === "none" ? "" : css.filter;
@@ -727,15 +965,25 @@
       const tint = config.colorMode === "solid" ? config.colorA : config.colorB;
       const filter = `${original} drop-shadow(0 0 ${radius}px color-mix(in srgb, ${tint} ${alpha * 100}%, transparent))`.trim();
       const duration = Math.max(config.glowEnabled ? config.glowDuration : 0, config.colorEnabled ? config.colorDuration : 0, fresh && config.revealEnabled ? config.duration : 0, 80);
-      const opacity = Number(css.opacity) || 1;
-      const animation = element.animate([
-        { filter, opacity: fresh && config.revealEnabled ? opacity * (1 - 0.65 * strength) : opacity },
-        { filter: original || "none", opacity }
-      ], { duration, easing: config.easing === "linear" ? "linear" : config.easing === "ease-in-out" ? "ease-in-out" : "ease-out" });
-      active.set(element, animation);
+      const opacity = Number(css.opacity) || 1, easing = config.easing === "linear" ? "linear" : config.easing === "ease-in-out" ? "ease-in-out" : "ease-out";
+      const reveal = fresh && config.revealEnabled ? element.animate([{ opacity: opacity * (1 - 0.65 * strength) }, { opacity }], { duration: config.duration, easing }) : null;
+      const animation = element.animate([{ filter }, { filter: original || "none" }], { duration, easing });
+      const state = { animation, reveal, timer: 0 };
+      active.set(element, state);
       animation.onfinish = () => {
-        if (active.get(element) === animation) active.delete(element);
+        if (active.get(element) === state) {
+          win.clearTimeout(state.timer);
+          active.delete(element);
+        }
       };
+    }
+    const primed = /* @__PURE__ */ new Set();
+    for (const scope of doc.querySelectorAll(SCOPE2)) for (const element of scope.querySelectorAll("*")) {
+      const value = target(element);
+      if (value && !primed.has(value)) {
+        primed.add(value);
+        remember(value, signature(value));
+      }
     }
     const observer = new win.MutationObserver((records) => {
       if (disposed || !permitted()) return;
@@ -747,23 +995,33 @@
       for (const record of records) {
         const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (parent?.closest("[data-lumina-layer]")) continue;
-        if (record.type === "characterData") add(parent);
-        for (const node of record.addedNodes) {
+        if (record.type === "attributes" && record.attributeName.startsWith("data-lumina-")) {
+          if (parent.hasAttribute(record.attributeName)) continue;
+          add(parent);
+          for (const asset of parent.querySelectorAll("code,math,mjx-container,.katex,img,svg,canvas,video")) add(asset);
+        } else if (record.type === "characterData" || record.type === "attributes") add(parent);
+        for (const node of record.addedNodes ?? []) {
           if (node.nodeType === 3) {
             add(node.parentElement);
             continue;
           }
           if (node.nodeType !== 1 || node.closest(INERT)) continue;
-          if (node.matches("img,canvas,video,svg,math,mjx-container")) add(node);
+          if (node.matches(TOOL + "," + AUXILIARY + ",img,canvas,video,svg,math,mjx-container")) add(node);
           const walker = doc.createTreeWalker(node, 4);
           let text;
           while (text = walker.nextNode()) if (nativeData.get.call(text).trim()) add(text.parentElement);
           for (const asset of node.querySelectorAll("img,canvas,video,svg,math,mjx-container")) add(asset);
         }
       }
+      for (const [element, state] of active) if (!element.isConnected) {
+        win.clearTimeout(state.timer);
+        state.animation.cancel();
+        state.reveal?.cancel();
+        active.delete(element);
+      }
       for (const element of [...targets].slice(-80)) pulse(element);
     });
-    observer.observe(doc.body, { subtree: true, childList: true, characterData: true });
+    observer.observe(doc.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-state", "aria-busy", "data-process-activity", "data-error", "data-lumina-queued", "data-lumina-cell-queued"] });
     const stop = () => {
       if (!permitted()) clear();
     }, load = (event) => {
@@ -897,8 +1155,12 @@
   // src/engine.js
   var serial = 0;
   var STREAM = '[data-streaming="true"],[data-lumina-buffering]';
-  var SKIP2 = 'svg,img,canvas,video,pre,code,kbd,samp,math,mjx-container,.katex,[class*="katex"],[data-markdown-variant="compact"],[data-turn-process-inline],button,textarea,script,style,[aria-hidden="true"],[data-lumina-layer]';
+  var THOUGHT = '[data-markdown-variant="compact"],.lcKema_summary';
+  var ROOT2 = STREAM + "," + THOUGHT + ",code";
+  var streaming = (root) => root.matches(STREAM) || Boolean((root.matches(THOUGHT) || root.matches("code") && root.closest('[class*="markdown"],' + THOUGHT)) && root.closest(STREAM));
+  var SKIP2 = REALTIME_OBJECT + ',svg,img,canvas,video,kbd,samp,math,mjx-container,.katex,[class*="katex"],[data-turn-process-inline],button,textarea,script,style,[aria-hidden="true"],[data-lumina-layer],[data-lumina-queued],[data-lumina-cell-queued],[hidden],[data-code-block-banner],[data-text-interaction-exclude]';
   var MAX_GLYPHS = 240;
+  var segmenter3 = new Intl.Segmenter(void 0, { granularity: "grapheme" });
   var bounded = (value) => Math.min(1, Math.max(0, value));
   var ease = (value, name) => name === "linear" ? value : name === "ease-in-out" ? value * value * (3 - 2 * value) : 1 - (1 - value) ** 3;
   var rgb = (hex) => [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
@@ -912,15 +1174,17 @@
   function collect(doc, root) {
     const entries = [], walker = doc.createTreeWalker(root, 4);
     const nativeData = Object.getOwnPropertyDescriptor(doc.defaultView.CharacterData.prototype, "data");
-    let text = "", node, previousParent = null;
+    let text = "", node, previousBlock = null;
     while (node = walker.nextNode()) {
       const parent = node.parentElement;
       const visible = nativeData.get.call(node);
-      if (!visible || !parent || parent.closest(SKIP2) || !parent.closest('[class*="markdown"]')) continue;
-      if (previousParent && previousParent !== parent) text += "\u200B";
+      if (parent?.closest(ROOT2) !== root) continue;
+      if (!visible || !parent || parent.closest(root.matches(".lcKema_summary") ? SKIP2.replace("button,", "") : SKIP2) || !parent.closest('[class*="markdown"],' + THOUGHT)) continue;
+      const block = parent.closest("p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th");
+      if (entries.length && block !== previousBlock) text += "\n";
       entries.push({ node, start: text.length, end: text.length + visible.length });
       text += visible;
-      previousParent = parent;
+      previousBlock = block;
     }
     return { text, entries };
   }
@@ -939,7 +1203,7 @@
     const now = options.now ?? (() => win.performance.now());
     const registry = win.CSS?.highlights;
     const supported = Boolean(registry && win.Highlight && doc.createRange && win.Intl?.Segmenter);
-    const id = `dsh-lumina-${++serial}`, roots = /* @__PURE__ */ new Map();
+    const id = `dsh-lumina-${++serial}`, roots = /* @__PURE__ */ new Map(), codeOwners = /* @__PURE__ */ new WeakMap();
     if (!supported) return { supported, configure(value) {
       config = normalizeSettings(value);
     }, dispose() {
@@ -955,7 +1219,7 @@
     layer.dataset.luminaLayer = id;
     layer.setAttribute("aria-hidden", "true");
     doc.body.append(layer);
-    const visuals = /* @__PURE__ */ new Map(), nativeHandled = /* @__PURE__ */ new WeakSet(), rangeCache = /* @__PURE__ */ new WeakMap();
+    const visuals = /* @__PURE__ */ new Map(), rangeCache = /* @__PURE__ */ new WeakMap(), runParts = /* @__PURE__ */ new WeakMap(), styledCache = /* @__PURE__ */ new WeakMap(), colorIndices = /* @__PURE__ */ new WeakMap();
     let configRevision = 0;
     const highlight = new win.Highlight();
     let previousRanges = [];
@@ -1018,6 +1282,47 @@
       }
       return { left, top, right, bottom };
     }
+    function styledRuns(state, glyph) {
+      const cached = styledCache.get(glyph);
+      if (cached?.revision === state.revision && cached.end === glyph.end) return cached.parts;
+      const groups = [], entries = state.entries;
+      let lo = 0, hi = entries.length;
+      while (lo < hi) {
+        const mid = lo + hi >>> 1;
+        if (entries[mid].end <= glyph.start) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < entries.length && entries[i].start < glyph.end; i++) {
+        const entry = entries[i];
+        const start = Math.max(entry.start, glyph.start), end = Math.min(entry.end, glyph.end);
+        if (start >= end) continue;
+        const previous = groups.at(-1), parent = entry.node.parentElement;
+        if (previous && previous.parent === parent && previous.end === start) previous.end = end;
+        else groups.push({ start, end, parent });
+      }
+      if (groups.length <= 1) {
+        const result2 = [glyph];
+        styledCache.set(glyph, { revision: state.revision, end: glyph.end, parts: result2 });
+        return result2;
+      }
+      let parts = runParts.get(glyph);
+      if (!parts) {
+        parts = /* @__PURE__ */ new Map();
+        runParts.set(glyph, parts);
+      }
+      const result = groups.map(({ start, end }) => {
+        const key = start + ":" + end;
+        let part = parts.get(key);
+        if (!part) {
+          part = {};
+          parts.set(key, part);
+        }
+        Object.assign(part, { text: state.timeline.text.slice(start, end), start, end, at: glyph.at, duration: glyph.duration, origin: glyph });
+        return part;
+      });
+      styledCache.set(glyph, { revision: state.revision, end: glyph.end, parts: result });
+      return result;
+    }
     function paint() {
       if (disposed) return;
       if (!permitted()) {
@@ -1026,13 +1331,14 @@
       }
       const time = now(), all = [], dynamicGeometry = movingLayout();
       for (const [root, state] of roots) {
-        if (!root.isConnected || !root.matches(STREAM)) {
+        if (!root.isConnected || !streaming(root)) {
           dropRoot(root);
           continue;
         }
-        for (const glyph of activeGlyphs(state.timeline, time)) all.push({ glyph, state, root });
+        for (const glyph of activeGlyphs(state.timeline, time)) for (const part of styledRuns(state, glyph)) all.push({ glyph: part, state, root });
       }
       const work = all.slice(-MAX_GLYPHS), keep = /* @__PURE__ */ new Set(), ranges = [];
+      let expansionBudget = MAX_GLYPHS;
       const geometry = /* @__PURE__ */ new Map(), computed = /* @__PURE__ */ new Map(), origins = /* @__PURE__ */ new Map(), prepared = [];
       for (const { glyph, state, root } of work) {
         let cached = rangeCache.get(glyph);
@@ -1050,14 +1356,27 @@
           cached.geometryEpoch = geometryEpoch;
         }
         if (cached.multiline) {
-          if (!nativeHandled.has(glyph)) {
-            nativeHandled.add(glyph);
-            options.onNativeFallback?.(found.parent);
+          if (!glyph.unit && expansionBudget) {
+            let parts = runParts.get(glyph);
+            if (!parts) {
+              parts = /* @__PURE__ */ new Map();
+              runParts.set(glyph, parts);
+            }
+            const units = [...segmenter3.segment(glyph.text)].slice(-expansionBudget);
+            expansionBudget -= units.length;
+            for (const unit of units) {
+              const start = glyph.start + unit.index, end = start + unit.segment.length, key = "unit:" + start + ":" + end;
+              let part = parts.get(key);
+              if (!part) {
+                part = {};
+                parts.set(key, part);
+              }
+              Object.assign(part, { text: unit.segment, start, end, at: glyph.at, duration: glyph.duration, origin: glyph.origin ?? glyph, unit: true });
+              work.push({ glyph: part, state, root });
+            }
           }
           continue;
         }
-        ranges.push(found.range);
-        keep.add(glyph);
         let clip = geometry.get(root);
         if (!clip) {
           clip = clipping(root);
@@ -1066,7 +1385,7 @@
         let cs = computed.get(found.parent);
         if (!cs) {
           const live = win.getComputedStyle(found.parent);
-          cs = Object.fromEntries(["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "fontFeatureSettings", "fontVariationSettings", "fontKerning", "fontStretch", "textTransform", "letterSpacing", "direction", "textDecoration", "color"].map((key) => [key, live[key]]));
+          cs = Object.fromEntries(["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "fontFeatureSettings", "fontVariationSettings", "fontKerning", "fontStretch", "textTransform", "letterSpacing", "direction", "textDecoration", "color", "fontSynthesis", "fontOpticalSizing", "fontVariantLigatures", "fontVariantNumeric", "textRendering", "WebkitFontSmoothing", "WebkitTextStrokeWidth", "WebkitTextStrokeColor", "textShadow"].map((key) => [key, live[key]]));
           computed.set(found.parent, cs);
         }
         let origin = { left: 0, top: 0 };
@@ -1077,9 +1396,11 @@
             origins.set(root, origin);
           }
         }
-        prepared.push({ glyph, rect: cached.rect, cs, clip, origin, destination: state.layer ?? layer });
+        prepared.push({ glyph, range: found.range, rect: cached.rect, cs, clip, origin, destination: state.layer ?? layer });
       }
-      for (const { glyph, rect, cs, clip, origin, destination } of prepared) {
+      for (const { glyph, range, rect, cs, clip, origin, destination } of prepared.slice(-MAX_GLYPHS)) {
+        ranges.push(range);
+        keep.add(glyph);
         let visual = visuals.get(glyph);
         if (!visual) {
           const span2 = doc.createElement("span");
@@ -1087,10 +1408,13 @@
           span2.textContent = glyph.text;
           span2.dataset.luminaGlyph = "";
           destination.append(span2);
-          visual = { span: span2, index: sequence++, lastStyle: {}, tintRevision: -1 };
+          const identity = glyph.origin ?? glyph;
+          if (!colorIndices.has(identity)) colorIndices.set(identity, sequence++);
+          visual = { span: span2, index: colorIndices.get(identity), lastStyle: {}, tintRevision: -1 };
           visuals.set(glyph, visual);
         }
         const { span, index } = visual;
+        if (span.textContent !== glyph.text) span.textContent = glyph.text;
         const elapsed = time - glyph.at;
         if (elapsed < 0) {
           writeStyle(visual, { visibility: "hidden" });
@@ -1131,11 +1455,20 @@
           textTransform: cs.textTransform,
           direction: cs.direction,
           textDecoration: cs.textDecoration,
+          fontSynthesis: cs.fontSynthesis,
+          fontOpticalSizing: cs.fontOpticalSizing,
+          fontVariantLigatures: cs.fontVariantLigatures,
+          fontVariantNumeric: cs.fontVariantNumeric,
+          textRendering: cs.textRendering,
+          WebkitFontSmoothing: cs.WebkitFontSmoothing,
+          WebkitTextStrokeWidth: cs.WebkitTextStrokeWidth,
+          WebkitTextStrokeColor: cs.WebkitTextStrokeColor,
           color: config.colorEnabled ? `color-mix(in srgb, ${tint} ${(1 - colorProgress) * strength * 100}%, ${cs.color})` : cs.color,
           opacity: String(progress),
-          transform: `translateY(${(1 - progress) * config.offsetY * strength}px)`,
-          filter: config.revealEnabled && config.blur ? `blur(${(1 - progress) * config.blur * strength}px)` : "none",
-          textShadow: glow > 0 ? `0 0 ${config.glowRadius}px color-mix(in srgb, ${tint} ${glow * 100}%, transparent)` : "none",
+          transform: progress < 1 ? `translateY(${(1 - progress) * config.offsetY * strength}px)` : "none",
+          willChange: progress < 1 ? "transform,opacity" : "auto",
+          filter: progress < 1 && config.revealEnabled && config.blur ? `blur(${(1 - progress) * config.blur * strength}px)` : "none",
+          textShadow: glow > 0 ? `${cs.textShadow && cs.textShadow !== "none" ? cs.textShadow + ", " : ""}0 0 ${config.glowRadius}px color-mix(in srgb, ${tint} ${glow * 100}%, transparent)` : cs.textShadow || "none",
           clipPath: `inset(${Math.max(0, clip.top - rect.top)}px ${Math.max(0, rect.right - clip.right)}px ${Math.max(0, rect.bottom - clip.bottom)}px ${Math.max(0, clip.left - rect.left)}px)`
         });
       }
@@ -1164,31 +1497,53 @@
         frame = 0;
       }
     }
+    function codeSeat(root) {
+      if (!root.matches("code")) return null;
+      const block = root.closest(".md-code-block") ?? root.closest("pre");
+      const owner = block ?? root.closest('p,li,td,th,h1,h2,h3,h4,h5,h6,[class*="markdown"]') ?? root.parentElement;
+      if (!owner) return null;
+      const slot = [...owner.querySelectorAll("code")].indexOf(root);
+      let seats = codeOwners.get(owner);
+      if (!seats) {
+        seats = /* @__PURE__ */ new Map();
+        codeOwners.set(owner, seats);
+      }
+      return { seats, slot };
+    }
     function scan(root, baseline = false) {
-      if (!root.isConnected || !root.matches(STREAM)) {
+      if (!root.isConnected || !streaming(root)) {
         dropRoot(root);
         return;
       }
       let state = roots.get(root);
       if (!state) {
-        state = { timeline: createTimeline(), entries: [], revision: 0 };
+        const seat = codeSeat(root), saved = seat?.seats.get(seat.slot);
+        const previous = saved && (!saved.root.isConnected || saved.root === root) ? saved : null;
+        if (previous && previous.root !== root) dropRoot(previous.root);
+        state = previous?.state ?? { timeline: createTimeline(), entries: [], revision: 0 };
         roots.set(root, state);
         resizeObserver?.observe(root);
+        if (seat) seat.seats.set(seat.slot, { root, state });
         if (root.hasAttribute("data-lumina-preview")) {
           state.layer = layer.cloneNode(false);
           state.layer.dataset.luminaLocal = "";
           root.append(state.layer);
         }
-        if (!baseline) appendText(state.timeline, "", now(), config);
+        if (!baseline && state.timeline.text === null) appendText(state.timeline, "", now(), config);
       }
       const content = collect(doc, root);
       state.entries = content.entries;
       state.revision++;
       geometryEpoch++;
+      if (root.matches(".lcKema_summary") && !baseline && state.timeline.text !== null && !content.text.startsWith(state.timeline.text)) {
+        settle(state.timeline);
+        state.timeline.text = "";
+        state.timeline.lastBoundary = 0;
+      }
       appendText(state.timeline, content.text, now(), config);
       if (!permitted()) settle(state.timeline);
     }
-    for (const root of doc.querySelectorAll(STREAM)) scan(root, true);
+    for (const root of doc.querySelectorAll(ROOT2)) scan(root, true);
     const observer = new win.MutationObserver((records) => {
       if (disposed) return;
       const affected = /* @__PURE__ */ new Set();
@@ -1196,13 +1551,13 @@
         const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (element?.closest("[data-lumina-layer],[data-lumina-buffer-ui]")) continue;
         geometryEpoch++;
-        const root = element?.closest(STREAM);
+        const root = element?.closest(ROOT2);
         if (root) affected.add(root);
         if (record.type === "attributes" && roots.has(element)) affected.add(element);
         for (const node of record.addedNodes ?? []) {
-          if (node.nodeType !== 1 || node.matches("[data-lumina-layer]")) continue;
-          if (node.matches(STREAM)) affected.add(node);
-          for (const child of node.querySelectorAll(STREAM)) affected.add(child);
+          if (node.nodeType !== 1 || node.matches("[data-lumina-layer],[data-lumina-queued],[data-lumina-cell-queued],[hidden],[data-code-block-banner],[data-text-interaction-exclude]")) continue;
+          if (node.matches(ROOT2)) affected.add(node);
+          for (const child of node.querySelectorAll(ROOT2)) affected.add(child);
         }
       }
       let removed = false;
@@ -1243,7 +1598,7 @@
         configRevision++;
         if (!config.enabled) flush();
         else if (!wasEnabled) {
-          for (const root of doc.querySelectorAll(STREAM)) {
+          for (const root of doc.querySelectorAll(ROOT2)) {
             dropRoot(root);
             scan(root, true);
           }
@@ -1464,7 +1819,6 @@
           section("01", "\u5410\u5B57\u8282\u594F", "\u51B3\u5B9A\u6587\u5B57\u4F55\u65F6\u51FA\u73B0\u3002", "rhythmEnabled", [
             h(Toggle, { label: "\u5F02\u6B65\u5300\u901F\u5410\u5B57", checked: config.bufferedOutput, onChange: (value) => update({ bufferedOutput: value }) }),
             range("speed", "\u5410\u5B57\u901F\u5EA6", 30, 180, 5, " \u5B57/\u79D2"),
-            range("punctuationPause", "\u6807\u70B9\u505C\u987F", 0, 250, 5, " ms"),
             range("catchUp", "\u6700\u5927\u8FFD\u8D76\u5EF6\u8FDF", 100, 1200, 20, " ms", config.bufferedOutput ? "\u5300\u901F\u6A21\u5F0F\u6309\u5B57\u901F\u91CA\u653E\uFF0C\u4E0D\u538B\u7F29\u6392\u961F\u65F6\u95F4\u3002" : "\u7A81\u53D1\u957F\u6587\u672C\u4F1A\u81EA\u52A8\u52A0\u901F\uFF0C\u907F\u514D\u79EF\u538B\u3002")
           ]),
           section("02", "\u6587\u5B57\u5165\u573A", "\u51B3\u5B9A\u6BCF\u4E2A\u5B57\u600E\u6837\u843D\u5B9A\u3002", "revealEnabled", [
@@ -1502,7 +1856,7 @@
           } }, "\u6062\u590D\u9ED8\u8BA4"), h("input", { ref: file, type: "file", accept: ".json,application/json", hidden: true, onChange: importConfig, "aria-label": "\u5BFC\u5165 Lumina \u914D\u7F6E" }))
         ),
         h("p", { className: "lm-message", role: "status", "aria-live": "polite" }, message),
-        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.6")
+        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.7")
       );
     }
     return { Page, Mark };
@@ -1517,12 +1871,14 @@
       return { inject: ["slots"], apply(ctx) {
         ctx.effect(() => {
           const buffering = attachOutputBuffer(document, { settings: store.get() });
+          const images = attachImageSkeletons(document, { settings: store.get() });
           const rich = attachRichGlow(document, { settings: store.get() });
           const engine = attachLumina(document, { settings: store.get(), onNativeFallback: (element) => rich.pulse(element) });
           const following = attachSmoothFollow(document, { settings: store.get() });
           const scrolling = attachSmoothScroll(document, { settings: store.get(), readerWrite: (element, operation) => following.readerWrite(element, operation) });
           const unsubscribe = store.subscribe(() => {
             buffering.configure(store.get());
+            images.configure(store.get());
             engine.configure(store.get());
             rich.configure(store.get());
             scrolling.configure(store.get());
@@ -1535,6 +1891,7 @@
             section?.();
             icon?.();
             buffering.dispose();
+            images.dispose();
             engine.dispose();
             rich.dispose();
             scrolling.dispose();
