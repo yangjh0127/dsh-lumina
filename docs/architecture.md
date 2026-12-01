@@ -1,0 +1,17 @@
+# Architecture
+
+`dsh-lumina` is a client-only Cordis plugin. `index.js` is the host entry, `cordis.patch.yml` registers the bundle, and the generated `client.js` uses DSH’s module loader and host-provided React.
+
+- `src/core.js`: validated settings, Unicode-aware streaming timelines and backlog limits.
+- `src/engine.js`: temporary Range highlights and inert overlays for streaming prose. Markdown and original text nodes stay intact.
+- `src/rich.js`: native visual effects for code, formulas, thinking, tools and visual assets, preserving native syntax colors and layout.
+- `src/scroll.js`: coarse mouse-wheel easing, with native handling for fine touchpad input and nested scrollers.
+- `src/follow.js`: smooth streaming tail requests scoped to each conversation scroll element. Reader intent pauses following until manual arrival at the bottom. Disposal restores original element descriptors.
+- `src/settings.js`: browser-local settings, presets and validated JSON import.
+- `src/ui.js` / `src/ui-css.js`: settings-sidebar page, live preview and responsive controls.
+
+Effects stop on selection, reduced-motion preference, hidden documents, disable and disposal. Animation work is bounded. The plugin does not send network requests or store message contents.
+
+## Verification
+
+`npm test` covers scheduling, DOM preservation, native-rich effects, cleanup, wheel easing and reader ownership. `node scripts/browser-check.mjs` additionally checks real Chromium rendering, import/export, responsiveness and simulated streaming auto-follow. The browser harness supplies the DSH registration boundary; it is not a live-model end-to-end test.

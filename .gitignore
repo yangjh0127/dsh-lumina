@@ -6,3 +6,5 @@ work/
 .env.*
 .DS_Store
 .playwright-mcp/
+docs/plan.md
+docs/design.md
