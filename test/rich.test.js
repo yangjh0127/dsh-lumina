@@ -36,3 +36,13 @@ test('history, user editing and unrelated settings do not replay',async()=>{
  assert.equal(calls.length,0)
  engine.dispose();w.close()
 })
+test('repeated pulses never accumulate the preceding animated drop shadow into their baseline',async()=>{
+ const dom=new JSDOM('<div data-chat-flow><code style="filter:contrast(1.1)">x</code></div>',{pretendToBeVisual:true}),w=dom.window,frames=[]
+ w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}})
+ w.Element.prototype.animate=function(keyframes){const native=this.style.filter;this.style.filter=keyframes[0].filter;frames.push(keyframes);return {cancel:()=>{this.style.filter=native}}}
+ const engine=attachRichGlow(w.document),code=w.document.querySelector('code')
+ for(let i=0;i<4;i++){code.firstChild.appendData('x');await Promise.resolve();await Promise.resolve()}
+ assert.equal((frames.at(-1)[0].filter.match(/drop-shadow/g)??[]).length,1)
+ assert.ok(frames.at(-1)[0].filter.startsWith('contrast(1.1)'))
+ engine.dispose();w.close()
+})

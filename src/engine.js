@@ -1,7 +1,7 @@
 import {normalizeSettings,createTimeline,appendText,activeGlyphs,settle} from './core.js'
 
 let serial=0
-const STREAM='[data-streaming="true"]'
+const STREAM='[data-streaming="true"],[data-lumina-buffering]'
 // Complex objects use the native glow renderer (rich.js), rather than text clones.
 const SKIP='svg,img,canvas,video,pre,code,kbd,samp,math,mjx-container,.katex,[class*="katex"],[data-markdown-variant="compact"],[data-turn-process-inline],button,textarea,script,style,[aria-hidden="true"],[data-lumina-layer]'
 const MAX_GLYPHS=240
@@ -17,14 +17,16 @@ function accent(config,index) {
 }
 function collect(doc,root) {
   const entries=[],walker=doc.createTreeWalker(root,4)
+  const nativeData=Object.getOwnPropertyDescriptor(doc.defaultView.CharacterData.prototype,'data')
   let text='',node,previousParent=null
   while((node=walker.nextNode())) {
     const parent=node.parentElement
-    if(!node.data || !parent || parent.closest(SKIP) || !parent.closest('[class*="markdown"]'))continue
+    const visible=nativeData.get.call(node)
+    if(!visible || !parent || parent.closest(SKIP) || !parent.closest('[class*="markdown"]'))continue
     // A virtual boundary prevents a single shaped run crossing emphasis/block styles.
     if(previousParent&&previousParent!==parent)text+='\u200b'
-    entries.push({node,start:text.length,end:text.length+node.data.length})
-    text+=node.data
+    entries.push({node,start:text.length,end:text.length+visible.length})
+    text+=visible
     previousParent=parent
   }
   return {text,entries}
@@ -42,7 +44,7 @@ function glyphRange(doc,entries,glyph) {
 /** Enhances only streaming Assistant Markdown; owns all observers, ranges and overlays. */
 export function attachLumina(doc,options={}) {
   const win=doc.defaultView
-  let config=normalizeSettings(options.settings),disposed=false,frame=0,sequence=0
+  let config=normalizeSettings(options.settings),disposed=false,frame=0,sequence=0,geometryEpoch=0
   const now=options.now??(()=>win.performance.now())
   const registry=win.CSS?.highlights
   const supported=Boolean(registry && win.Highlight && doc.createRange && win.Intl?.Segmenter)
@@ -57,11 +59,17 @@ export function attachLumina(doc,options={}) {
   const layer=doc.createElement('div')
   layer.className='lumina-layer';layer.dataset.luminaLayer=id;layer.setAttribute('aria-hidden','true')
   doc.body.append(layer)
-  const visuals=new Map(),nativeHandled=new WeakSet()
-  function dropRoot(root){roots.get(root)?.layer?.remove();roots.delete(root)}
+  const visuals=new Map(),nativeHandled=new WeakSet(),rangeCache=new WeakMap();let configRevision=0
+  const highlight=new win.Highlight();let previousRanges=[]
+  function requestPaint(){if(!frame&&!disposed)frame=win.requestAnimationFrame(()=>{frame=0;paint()})}
+  function writeStyle(visual,values){for(const [key,value] of Object.entries(values))if(visual.lastStyle[key]!==value){visual.span.style[key]=value;visual.lastStyle[key]=value}}
+  const resizeObserver=win.ResizeObserver?new win.ResizeObserver(()=>{geometryEpoch++;if(hasWork())requestPaint()}):null
+  function dropRoot(root){resizeObserver?.unobserve(root);roots.get(root)?.layer?.remove();roots.delete(root)}
+  const visualKeys=new Set(['offset','computedOffset','easing','composite','opacity','filter','color','backgroundColor','textShadow','boxShadow','visibility'])
+  function movingLayout(){return (doc.getAnimations?.()??[]).some(animation=>animation.playState==='running'&&(animation.effect?.getKeyframes?.()??[]).some(key=>Object.keys(key).some(name=>!visualKeys.has(name))))}
   function permitted(){return config.enabled&&!media?.matches&&!doc.hidden&&(doc.getSelection()?.isCollapsed??true)}
   function clearPaint(){
-    registry.delete(id)
+    registry.delete(id);highlight.clear();previousRanges=[]
     for(const item of visuals.values())item.span.remove()
     visuals.clear()
     if(frame)win.cancelAnimationFrame(frame)
@@ -86,7 +94,7 @@ export function attachLumina(doc,options={}) {
   function paint(){
     if(disposed)return
     if(!permitted()){flush();return}
-    const time=now(),all=[]
+    const time=now(),all=[],dynamicGeometry=movingLayout()
     for(const [root,state] of roots){
       if(!root.isConnected||!root.matches(STREAM)){dropRoot(root);continue}
       for(const glyph of activeGlyphs(state.timeline,time))all.push({glyph,state,root})
@@ -97,13 +105,18 @@ export function attachLumina(doc,options={}) {
     // Read every Range and ancestor style before writing any overlay styles.
     // Interleaving these operations would force layout once per animated glyph.
     for(const {glyph,state,root} of work){
-      const found=glyphRange(doc,state.entries,glyph)
+      let cached=rangeCache.get(glyph)
+      if(!cached||cached.revision!==state.revision){cached={revision:state.revision,found:glyphRange(doc,state.entries,glyph)};rangeCache.set(glyph,cached)}
+      const found=cached.found
       if(!found)continue
-      const lineRects=found.range.getClientRects?.()
-      if(lineRects?.length>1&&Array.from(lineRects).some(rect=>Math.abs(rect.top-lineRects[0].top)>2)){
-        if(!nativeHandled.has(glyph)){nativeHandled.add(glyph);options.onNativeFallback?.(found.parent)}
-        continue
+      if(cached.geometryEpoch!==geometryEpoch||dynamicGeometry){
+        const lineRects=found.range.getClientRects?.()
+        cached.multiline=lineRects?.length>1&&Array.from(lineRects).some(rect=>Math.abs(rect.top-lineRects[0].top)>2)
+        if(lineRects?.length===1)cached.rect=lineRects[0]
+        else cached.rect=found.range.getBoundingClientRect?.()
+        cached.geometryEpoch=geometryEpoch
       }
+      if(cached.multiline){if(!nativeHandled.has(glyph)){nativeHandled.add(glyph);options.onNativeFallback?.(found.parent)}continue}
       ranges.push(found.range);keep.add(glyph)
       let clip=geometry.get(root)
       if(!clip){clip=clipping(root);geometry.set(root,clip)}
@@ -118,26 +131,27 @@ export function attachLumina(doc,options={}) {
         origin=origins.get(root)
         if(!origin){origin=state.layer.getBoundingClientRect();origins.set(root,origin)}
       }
-      prepared.push({glyph,rect:found.range.getBoundingClientRect?.(),cs,clip,origin,destination:state.layer??layer})
+      prepared.push({glyph,rect:cached.rect,cs,clip,origin,destination:state.layer??layer})
     }
     for(const {glyph,rect,cs,clip,origin,destination} of prepared){
       let visual=visuals.get(glyph)
       if(!visual){
         const span=doc.createElement('span');span.className='lumina-glyph';span.textContent=glyph.text
         span.dataset.luminaGlyph='';destination.append(span)
-        visual={span,index:sequence++};visuals.set(glyph,visual)
+        visual={span,index:sequence++,lastStyle:{},tintRevision:-1};visuals.set(glyph,visual)
       }
       const {span,index}=visual
       const elapsed=time-glyph.at
-      if(elapsed<0){span.style.visibility='hidden';continue}
+      if(elapsed<0){writeStyle(visual,{visibility:'hidden'});continue}
       // Native Range geometry preserves line wrapping and Unicode shaping boundaries.
-      if(!rect || rect.width===0 || rect.height===0){span.style.visibility='hidden';continue}
-      if(rect.bottom<=clip.top||rect.top>=clip.bottom||rect.right<=clip.left||rect.left>=clip.right){span.style.visibility='hidden';continue}
+      if(!rect || rect.width===0 || rect.height===0){writeStyle(visual,{visibility:'hidden'});continue}
+      if(rect.bottom<=clip.top||rect.top>=clip.bottom||rect.right<=clip.left||rect.left>=clip.right){writeStyle(visual,{visibility:'hidden'});continue}
       const strength=config.intensity/100
       const progress=config.revealEnabled?ease(bounded(elapsed/config.duration),config.easing):1
-      const tint=accent(config,index), colorProgress=config.colorEnabled?bounded(elapsed/config.colorDuration):1
+      if(visual.tintRevision!==configRevision){visual.tint=accent(config,index);visual.tintRevision=configRevision}
+      const tint=visual.tint, colorProgress=config.colorEnabled?bounded(elapsed/config.colorDuration):1
       const glow=config.glowEnabled?(1-bounded(elapsed/config.glowDuration))*strength*config.glowStrength/100:0
-      Object.assign(span.style,{
+      writeStyle(visual,{
         visibility:'visible',left:`${rect.left-origin.left}px`,top:`${rect.top-origin.top}px`,height:`${rect.height}px`,
         fontFamily:cs.fontFamily,fontSize:cs.fontSize,fontWeight:cs.fontWeight,fontStyle:cs.fontStyle,
         fontVariant:cs.fontVariant,letterSpacing:cs.letterSpacing,lineHeight:`${rect.height}px`,
@@ -151,7 +165,10 @@ export function attachLumina(doc,options={}) {
       })
     }
     for(const [glyph,visual] of visuals)if(!keep.has(glyph)){visual.span.remove();visuals.delete(glyph)}
-    if(ranges.length)registry.set(id,new win.Highlight(...ranges));else registry.delete(id)
+    if(ranges.length){
+      if(ranges.length!==previousRanges.length||ranges.some((range,i)=>range!==previousRanges[i])){highlight.clear();for(const range of ranges)highlight.add(range);previousRanges=ranges}
+      if(registry.get(id)!==highlight)registry.set(id,highlight)
+    }else{registry.delete(id);previousRanges=[];highlight.clear()}
     if(all.length && !frame)frame=win.requestAnimationFrame(()=>{frame=0;paint()})
     if(!all.length && frame){win.cancelAnimationFrame(frame);frame=0}
   }
@@ -159,7 +176,7 @@ export function attachLumina(doc,options={}) {
     if(!root.isConnected||!root.matches(STREAM)){dropRoot(root);return}
     let state=roots.get(root)
     if(!state){
-      state={timeline:createTimeline(),entries:[]};roots.set(root,state)
+      state={timeline:createTimeline(),entries:[],revision:0};roots.set(root,state);resizeObserver?.observe(root)
       if(root.hasAttribute('data-lumina-preview')){
         state.layer=layer.cloneNode(false)
         state.layer.dataset.luminaLocal=''
@@ -167,7 +184,7 @@ export function attachLumina(doc,options={}) {
       }
       if(!baseline)appendText(state.timeline,'',now(),config)
     }
-    const content=collect(doc,root);state.entries=content.entries
+    const content=collect(doc,root);state.entries=content.entries;state.revision++;geometryEpoch++
     appendText(state.timeline,content.text,now(),config)
     if(!permitted())settle(state.timeline)
   }
@@ -177,7 +194,8 @@ export function attachLumina(doc,options={}) {
     const affected=new Set()
     for(const record of records){
       const element=record.target.nodeType===1?record.target:record.target.parentElement
-      if(element?.closest('[data-lumina-layer]'))continue
+      if(element?.closest('[data-lumina-layer],[data-lumina-buffer-ui]'))continue
+      geometryEpoch++
       const root=element?.closest(STREAM)
       if(root)affected.add(root)
       if(record.type==='attributes'&&roots.has(element))affected.add(element)
@@ -191,30 +209,31 @@ export function attachLumina(doc,options={}) {
     for(const [root] of roots)if(!root.isConnected){dropRoot(root);removed=true}
     if(!affected.size&&!removed)return
     for(const root of affected)scan(root)
-    paint()
+    if(hasWork())requestPaint();else clearPaint()
   })
-  observer.observe(doc.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-streaming']})
+  observer.observe(doc.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-streaming','data-lumina-buffering','data-lumina-queued','class','style','hidden']})
   const onVisibility=()=>{if(doc.hidden)flush()},onSelection=()=>{if(!doc.getSelection()?.isCollapsed)flush()}
   const onMedia=()=>{if(media.matches)flush()}
-  const onGeometry=()=>{if(hasWork())paint()}
+  const onGeometry=()=>{geometryEpoch++;if(hasWork())requestPaint()}
   doc.addEventListener('visibilitychange',onVisibility)
   doc.addEventListener('selectionchange',onSelection)
   doc.addEventListener('scroll',onGeometry,true)
   win.addEventListener('resize',onGeometry)
+  doc.addEventListener('load',onGeometry,true);doc.fonts?.addEventListener?.('loadingdone',onGeometry)
   media?.addEventListener?.('change',onMedia)
   return {
     supported,
     configure(value){
-      const wasEnabled=config.enabled;config=normalizeSettings(value)
+      const wasEnabled=config.enabled;config=normalizeSettings(value);configRevision++
       if(!config.enabled)flush()
       else if(!wasEnabled){for(const root of doc.querySelectorAll(STREAM)){dropRoot(root);scan(root,true)}}
-      else if(hasWork())paint()
+      else if(hasWork())requestPaint()
     },
     dispose(){
       if(disposed)return
-      disposed=true;observer.disconnect();flush();for(const root of roots.keys())dropRoot(root);style.remove();layer.remove()
+      disposed=true;observer.disconnect();resizeObserver?.disconnect();flush();for(const root of roots.keys())dropRoot(root);style.remove();layer.remove()
       doc.removeEventListener('visibilitychange',onVisibility);doc.removeEventListener('selectionchange',onSelection)
-      doc.removeEventListener('scroll',onGeometry,true);win.removeEventListener('resize',onGeometry)
+      doc.removeEventListener('scroll',onGeometry,true);win.removeEventListener('resize',onGeometry);doc.removeEventListener('load',onGeometry,true);doc.fonts?.removeEventListener?.('loadingdone',onGeometry)
       media?.removeEventListener?.('change',onMedia)
     },
   }

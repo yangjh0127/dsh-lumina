@@ -1,4 +1,4 @@
-/* dsh-lumina 0.1.5 | MIT | generated from src/ */
+/* dsh-lumina 0.1.6 | MIT | generated from src/ */
 (() => {
   // src/core.js
   var DEFAULTS = Object.freeze({
@@ -11,6 +11,7 @@
     smoothFollow: true,
     followDuration: 240,
     rhythmEnabled: true,
+    bufferedOutput: true,
     catchUp: 300,
     punctuationPause: 45,
     revealEnabled: true,
@@ -54,7 +55,7 @@
       speed: clamp(value.speed, 30, 180, DEFAULTS.speed),
       intensity: clamp(value.intensity, 0, 100, DEFAULTS.intensity)
     };
-    for (const key of ["rhythmEnabled", "revealEnabled", "colorEnabled", "glowEnabled", "smoothScroll", "smoothFollow"]) result[key] = typeof value[key] === "boolean" ? value[key] : DEFAULTS[key];
+    for (const key of ["rhythmEnabled", "revealEnabled", "colorEnabled", "glowEnabled", "smoothScroll", "smoothFollow", "bufferedOutput"]) result[key] = typeof value[key] === "boolean" ? value[key] : DEFAULTS[key];
     for (const [key, min, max] of [
       ["followDuration", 80, 600],
       ["scrollDuration", 80, 400],
@@ -118,6 +119,344 @@
     state.lastBoundary = parts.length ? offset + parts.at(-1).index : 0;
   }
 
+  // src/buffer.js
+  var ROOT = '[data-streaming="true"],[data-lumina-buffering]';
+  var SKIP = 'script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer],[data-lumina-buffer-ui]';
+  var BLOCK = "p,h1,h2,h3,h4,h5,h6,pre,ul,ol,li,blockquote,table,thead,tbody,tfoot,tr,td,th,caption,hr,figure,details,math,mjx-container,.katex";
+  var segmenter2 = new Intl.Segmenter(void 0, { granularity: "grapheme" });
+  function attachOutputBuffer(doc, options = {}) {
+    const win = doc.defaultView, now = options.now ?? (() => win.performance.now()), roots = /* @__PURE__ */ new Map();
+    let config = normalizeSettings(options.settings), frame = 0, disposed = false;
+    const dataDescriptor = Object.getOwnPropertyDescriptor(win.CharacterData.prototype, "data"), read = (node) => dataDescriptor.get.call(node), write = (node, value) => dataDescriptor.set.call(node, value);
+    const patches = /* @__PURE__ */ new Map();
+    function unpatch(node) {
+      const values = patches.get(node);
+      if (!values) return;
+      for (const [key, descriptor] of values) {
+        if (descriptor) Object.defineProperty(node, key, descriptor);
+        else delete node[key];
+      }
+      patches.delete(node);
+    }
+    function patch(state, node) {
+      if (patches.has(node)) return;
+      const values = /* @__PURE__ */ new Map(), get = () => state.nodes.get(node)?.source ?? read(node), set = (value) => {
+        const entry = state.nodes.get(node);
+        if (entry) entry.source = String(value);
+        write(node, String(value));
+      };
+      for (const key of ["data", "nodeValue", "textContent"]) {
+        const descriptor = Object.getOwnPropertyDescriptor(node, key);
+        if (descriptor) continue;
+        try {
+          Object.defineProperty(node, key, { configurable: true, get, set });
+          values.set(key, descriptor);
+        } catch {
+        }
+      }
+      if (!Object.hasOwn(node, "length")) try {
+        Object.defineProperty(node, "length", { configurable: true, get: () => get().length });
+        values.set("length", void 0);
+      } catch {
+      }
+      for (const name of ["appendData", "insertData", "deleteData", "replaceData", "substringData"]) {
+        const descriptor = Object.getOwnPropertyDescriptor(node, name);
+        if (descriptor) continue;
+        const native = node[name];
+        try {
+          Object.defineProperty(node, name, { configurable: true, writable: true, value: function(...args) {
+            const copy = doc.createTextNode(get()), result = native.apply(copy, args);
+            if (name !== "substringData") set(read(copy));
+            return result;
+          } });
+          values.set(name, descriptor);
+        } catch {
+        }
+      }
+      patches.set(node, values);
+    }
+    const style = doc.createElement("style");
+    style.textContent = "[data-lumina-queued]{display:none!important}[data-lumina-cell-queued]{visibility:hidden!important}";
+    doc.head.append(style);
+    const enabled = () => config.enabled && config.rhythmEnabled && config.bufferedOutput;
+    function pending(state) {
+      return state.index < state.boundaries.length;
+    }
+    function render(state, full = false) {
+      if (!full) {
+        while (state.renderCursor < state.entries.length) {
+          const entry = state.entries[state.renderCursor];
+          if (entry.start >= state.visible) break;
+          const value = entry.source.slice(0, Math.max(0, state.visible - entry.start));
+          if (read(entry.node) !== value) write(entry.node, value);
+          entry.rendered = value;
+          if (entry.end <= state.visible) state.renderCursor++;
+          else break;
+        }
+        while (state.blockCursor < state.waitingBlocks.length && (state.visible >= state.source.length || state.waitingBlocks[state.blockCursor].start < state.visible)) revealBlock(state.waitingBlocks[state.blockCursor++].element);
+        return;
+      }
+      state.renderCursor = 0;
+      state.waitingBlocks = [];
+      state.blockCursor = 0;
+      for (const entry of state.entries) {
+        const value = entry.source.slice(0, Math.max(0, state.visible - entry.start));
+        if (read(entry.node) !== value) write(entry.node, value);
+        entry.rendered = value;
+      }
+      while (state.renderCursor < state.entries.length && state.entries[state.renderCursor].end <= state.visible) state.renderCursor++;
+      for (const [element, bounds] of state.blocks) {
+        const waiting = state.visible < state.source.length && bounds.start >= state.visible;
+        const key = element.matches("td,th") ? "data-lumina-cell-queued" : "data-lumina-queued";
+        if (waiting !== element.hasAttribute(key)) element.toggleAttribute(key, waiting);
+        if (waiting) state.waitingBlocks.push({ element, start: bounds.start });
+      }
+      state.waitingBlocks.sort((a, b) => a.start - b.start);
+    }
+    function revealBlock(element) {
+      element.removeAttribute("data-lumina-queued");
+      element.removeAttribute("data-lumina-cell-queued");
+    }
+    function restore(state) {
+      for (const entry of state.entries) if (read(entry.node) === entry.rendered) {
+        write(entry.node, entry.source);
+        entry.rendered = entry.source;
+      }
+      for (const element of state.blocks.keys()) revealBlock(element);
+      for (const entry of state.entries) unpatch(entry.node);
+      state.root.removeAttribute("data-lumina-buffering");
+      win.clearTimeout(state.timer);
+      state.timer = 0;
+      state.visible = state.source.length;
+      state.index = state.boundaries.length;
+      state.credit = 0;
+    }
+    function cleanup(state) {
+      restore(state);
+      roots.delete(state.root);
+    }
+    function snapshot(state, baseline = false) {
+      const entries = [], nodes = /* @__PURE__ */ new Map(), blocks = /* @__PURE__ */ new Map(), walker = doc.createTreeWalker(state.root, 5);
+      let node, source = "";
+      while (node = walker.nextNode()) {
+        if (node.nodeType === 1) {
+          if (node.closest(SKIP)) continue;
+          if (node.matches(BLOCK)) blocks.set(node, { start: source.length, end: source.length });
+          if (node.matches("hr")) {
+            blocks.set(node, { start: source.length, end: source.length + 1 });
+            source += "\uFFFC";
+          }
+          continue;
+        }
+        if (!read(node) && !state.nodes.has(node) || node.parentElement?.closest(SKIP)) continue;
+        const previous = state.nodes.get(node);
+        const value = previous && read(node) === previous.rendered ? previous.source : read(node);
+        const entry = { node, source: value, rendered: read(node), start: source.length, end: source.length + value.length };
+        entries.push(entry);
+        nodes.set(node, entry);
+        source += value;
+        for (let parent = node.parentElement; parent && parent !== state.root; parent = parent.parentElement) if (parent.matches(BLOCK)) {
+          const bounds = blocks.get(parent);
+          if (bounds) bounds.end = entry.end;
+          else blocks.set(parent, { start: entry.start, end: entry.end });
+        }
+      }
+      for (const element of state.blocks.keys()) if (!blocks.has(element)) revealBlock(element);
+      for (const [node2, entry] of state.nodes) if (!nodes.has(node2)) {
+        if (read(node2) === entry.rendered) write(node2, entry.source);
+        unpatch(node2);
+      }
+      const old = state.source, wasPending = pending(state), appending = source.startsWith(old);
+      if (source !== old) {
+        let start = 0;
+        if (appending && old.length) {
+          start = state.lastBoundary;
+          state.boundaries.pop();
+        } else state.boundaries = [];
+        for (const part of segmenter2.segment(source.slice(start))) {
+          state.lastBoundary = start + part.index;
+          state.boundaries.push(start + part.index + part.segment.length);
+        }
+        if (!appending) {
+          let common = 0;
+          while (common < Math.min(old.length, source.length) && old[common] === source[common]) common++;
+          state.visible = Math.min(state.visible, common);
+        }
+      }
+      state.source = source;
+      state.entries = entries;
+      state.nodes = nodes;
+      state.blocks = blocks;
+      if (enabled() && !state.bypass) for (const entry of entries) patch(state, entry.node);
+      if (baseline || state.bypass || !enabled()) {
+        state.visible = source.length;
+        state.index = state.boundaries.length;
+        render(state, true);
+        return;
+      }
+      let lo = 0, hi = state.boundaries.length;
+      while (lo < hi) {
+        const mid = lo + hi >>> 1;
+        if (state.boundaries[mid] <= state.visible) lo = mid + 1;
+        else hi = mid;
+      }
+      state.index = lo;
+      state.visible = lo ? state.boundaries[lo - 1] : 0;
+      if (pending(state)) {
+        win.clearTimeout(state.timer);
+        state.timer = 0;
+        state.root.setAttribute("data-lumina-buffering", "");
+        if (!wasPending) {
+          state.last = now();
+          state.credit = 0;
+        }
+      }
+      render(state, true);
+    }
+    function discover(root, baseline = false) {
+      if (!root.isConnected || root.closest(SKIP)) return;
+      if (roots.has(root)) {
+        snapshot(roots.get(root));
+        return;
+      }
+      const state = { root, source: "", entries: [], nodes: /* @__PURE__ */ new Map(), blocks: /* @__PURE__ */ new Map(), boundaries: [], lastBoundary: 0, visible: 0, index: 0, credit: 0, last: now(), pauseUntil: 0, lastEmit: 0, timer: 0, bypass: false };
+      roots.set(root, state);
+      snapshot(state, baseline);
+    }
+    function finish(state) {
+      if (state.root.matches('[data-streaming="true"]')) {
+        win.clearTimeout(state.timer);
+        state.timer = 0;
+        state.root.removeAttribute("data-lumina-buffering");
+        return;
+      }
+      if (!state.timer) state.timer = win.setTimeout(() => cleanup(state), Math.max(config.duration, config.colorDuration, config.glowDuration) + 40);
+    }
+    function schedule() {
+      if (disposed || frame || doc.hidden || !doc.getSelection()?.isCollapsed) return;
+      for (const state of roots.values()) if (pending(state) && !state.bypass) {
+        frame = win.requestAnimationFrame(tick);
+        break;
+      }
+    }
+    function tick() {
+      frame = 0;
+      if (disposed || doc.hidden) return;
+      const time = now();
+      for (const state of [...roots.values()]) {
+        if (!state.root.isConnected) {
+          cleanup(state);
+          continue;
+        }
+        if (!pending(state) || state.bypass) {
+          finish(state);
+          continue;
+        }
+        const elapsed = Math.max(0, Math.min(100, time - state.last));
+        state.last = time;
+        if (time < state.pauseUntil) {
+          state.credit = Math.min(state.credit, 1);
+          continue;
+        }
+        state.credit += elapsed * config.speed / 1e3;
+        let changed = false;
+        while (state.credit >= 1 && pending(state)) {
+          const previous = state.visible;
+          state.visible = state.boundaries[state.index++];
+          state.credit -= 1;
+          changed = true;
+          if (/[，。！？；、,.!?;:：\n]/u.test(state.source.slice(previous, state.visible)) && config.punctuationPause) {
+            state.pauseUntil = time + config.punctuationPause;
+            state.credit = 0;
+            break;
+          }
+        }
+        if (changed) {
+          state.lastEmit = time;
+          render(state);
+        }
+        if (!pending(state)) {
+          state.credit = 0;
+          finish(state);
+        }
+      }
+      schedule();
+    }
+    function flush() {
+      for (const state of roots.values()) {
+        state.bypass = true;
+        restore(state);
+      }
+      if (frame) win.cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    const observer = new win.MutationObserver((records) => {
+      if (disposed) return;
+      const affected = /* @__PURE__ */ new Set(), added = /* @__PURE__ */ new Set();
+      for (const record of records) {
+        const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (parent?.closest(SKIP)) continue;
+        if (record.type === "characterData") {
+          const root2 = parent?.closest(ROOT), state = roots.get(root2), entry = state?.nodes.get(record.target);
+          if (entry && read(record.target) === entry.rendered) continue;
+        }
+        const root = parent?.closest(ROOT);
+        if (root) affected.add(root);
+        if (record.type === "attributes" && roots.has(record.target)) affected.add(record.target);
+        for (const node of record.addedNodes ?? []) {
+          if (node.nodeType !== 1 || node.closest(SKIP)) continue;
+          if (node.matches('[data-streaming="true"]')) added.add(node);
+          for (const child of node.querySelectorAll('[data-streaming="true"]')) added.add(child);
+        }
+      }
+      for (const root of added) discover(root);
+      for (const root of affected) {
+        if (roots.has(root)) snapshot(roots.get(root));
+        else if (root.matches('[data-streaming="true"]')) discover(root);
+      }
+      for (const state of [...roots.values()]) if (!state.root.isConnected) cleanup(state);
+      else if (!pending(state)) finish(state);
+      schedule();
+    });
+    for (const root of doc.querySelectorAll('[data-streaming="true"]')) discover(root, true);
+    observer.observe(doc.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-streaming"] });
+    const onVisibility = () => {
+      if (doc.hidden) {
+        if (frame) win.cancelAnimationFrame(frame);
+        frame = 0;
+      } else {
+        for (const state of roots.values()) state.last = now();
+        schedule();
+      }
+    };
+    const onSelection = () => {
+      if (!doc.getSelection()?.isCollapsed) {
+        if (frame) win.cancelAnimationFrame(frame);
+        frame = 0;
+      } else {
+        for (const state of roots.values()) state.last = now();
+        schedule();
+      }
+    };
+    doc.addEventListener("selectionchange", onSelection);
+    doc.addEventListener("visibilitychange", onVisibility);
+    return { flush, configure(value) {
+      config = normalizeSettings(value);
+      if (!enabled()) flush();
+      else schedule();
+    }, dispose() {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      flush();
+      for (const state of roots.values()) restore(state);
+      roots.clear();
+      style.remove();
+      doc.removeEventListener("selectionchange", onSelection);
+      doc.removeEventListener("visibilitychange", onVisibility);
+    } };
+  }
+
   // src/follow.js
   function attachSmoothFollow(doc, options = {}) {
     const win = doc.defaultView, now = options.now ?? (() => win.performance.now()), media = win.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -165,7 +504,7 @@
       }
       if (blocked(state, top)) return;
       const difference = top - state.read();
-      const following = enabled() && !state.paused && !state.dragging && now() >= state.hold && state.flow.closest("[data-chat-following-tail]") && state.flow.querySelector('[data-streaming="true"]');
+      const following = enabled() && !state.paused && !state.dragging && now() >= state.hold && state.flow.closest("[data-chat-following-tail]") && state.flow.querySelector('[data-streaming="true"],[data-lumina-buffering]');
       if (following && top >= maximum(state.element) - 1 && difference > 0 && difference <= Math.min(400, state.element.clientHeight * 0.9)) {
         if (state.auto) state.auto.target = top;
         else state.auto = { target: top, time: now() };
@@ -352,7 +691,7 @@
   var INERT = 'script,style,template,textarea,input,select,[contenteditable="true"],[data-lumina-layer]';
   var GROUP = 'code,pre,math,mjx-container,.katex,svg,img,canvas,video,kbd,samp,button,[data-markdown-variant="compact"]';
   function attachRichGlow(doc, options = {}) {
-    const win = doc.defaultView, media = win.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const win = doc.defaultView, nativeData = Object.getOwnPropertyDescriptor(win.CharacterData.prototype, "data"), media = win.matchMedia?.("(prefers-reduced-motion: reduce)");
     let config = normalizeSettings(options.settings), disposed = false;
     const active = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new WeakSet();
     for (const scope of doc.querySelectorAll(SCOPE)) for (const element of scope.querySelectorAll("*")) seen.add(element);
@@ -370,8 +709,6 @@
       if (!special && !formula && element.closest('[class*="markdown"]')) return null;
       const value = formula ?? special ?? element;
       if (value.matches(INERT) || !value.animate) return null;
-      const css = win.getComputedStyle(value);
-      if (css.display === "none" || css.visibility === "hidden") return null;
       return value;
     }
     function pulse(element) {
@@ -380,13 +717,16 @@
       seen.add(element);
       const strength = config.intensity / 100;
       if (!config.glowEnabled && !config.colorEnabled && (!config.revealEnabled || !fresh)) return;
-      const css = win.getComputedStyle(element), original = css.filter === "none" ? "" : css.filter;
+      active.get(element)?.cancel();
+      active.delete(element);
+      const css = win.getComputedStyle(element);
+      if (css.display === "none" || css.visibility === "hidden") return;
+      const original = css.filter === "none" ? "" : css.filter;
       const radius = config.glowEnabled ? config.glowRadius : Math.max(2, config.glowRadius / 2);
       const alpha = strength * (config.glowEnabled ? config.glowStrength / 100 : 0.35);
       const tint = config.colorMode === "solid" ? config.colorA : config.colorB;
       const filter = `${original} drop-shadow(0 0 ${radius}px color-mix(in srgb, ${tint} ${alpha * 100}%, transparent))`.trim();
       const duration = Math.max(config.glowEnabled ? config.glowDuration : 0, config.colorEnabled ? config.colorDuration : 0, fresh && config.revealEnabled ? config.duration : 0, 80);
-      active.get(element)?.cancel();
       const opacity = Number(css.opacity) || 1;
       const animation = element.animate([
         { filter, opacity: fresh && config.revealEnabled ? opacity * (1 - 0.65 * strength) : opacity },
@@ -417,7 +757,7 @@
           if (node.matches("img,canvas,video,svg,math,mjx-container")) add(node);
           const walker = doc.createTreeWalker(node, 4);
           let text;
-          while (text = walker.nextNode()) if (text.data.trim()) add(text.parentElement);
+          while (text = walker.nextNode()) if (nativeData.get.call(text).trim()) add(text.parentElement);
           for (const asset of node.querySelectorAll("img,canvas,video,svg,math,mjx-container")) add(asset);
         }
       }
@@ -556,8 +896,8 @@
 
   // src/engine.js
   var serial = 0;
-  var STREAM = '[data-streaming="true"]';
-  var SKIP = 'svg,img,canvas,video,pre,code,kbd,samp,math,mjx-container,.katex,[class*="katex"],[data-markdown-variant="compact"],[data-turn-process-inline],button,textarea,script,style,[aria-hidden="true"],[data-lumina-layer]';
+  var STREAM = '[data-streaming="true"],[data-lumina-buffering]';
+  var SKIP2 = 'svg,img,canvas,video,pre,code,kbd,samp,math,mjx-container,.katex,[class*="katex"],[data-markdown-variant="compact"],[data-turn-process-inline],button,textarea,script,style,[aria-hidden="true"],[data-lumina-layer]';
   var MAX_GLYPHS = 240;
   var bounded = (value) => Math.min(1, Math.max(0, value));
   var ease = (value, name) => name === "linear" ? value : name === "ease-in-out" ? value * value * (3 - 2 * value) : 1 - (1 - value) ** 3;
@@ -571,13 +911,15 @@
   }
   function collect(doc, root) {
     const entries = [], walker = doc.createTreeWalker(root, 4);
+    const nativeData = Object.getOwnPropertyDescriptor(doc.defaultView.CharacterData.prototype, "data");
     let text = "", node, previousParent = null;
     while (node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!node.data || !parent || parent.closest(SKIP) || !parent.closest('[class*="markdown"]')) continue;
+      const visible = nativeData.get.call(node);
+      if (!visible || !parent || parent.closest(SKIP2) || !parent.closest('[class*="markdown"]')) continue;
       if (previousParent && previousParent !== parent) text += "\u200B";
-      entries.push({ node, start: text.length, end: text.length + node.data.length });
-      text += node.data;
+      entries.push({ node, start: text.length, end: text.length + visible.length });
+      text += visible;
       previousParent = parent;
     }
     return { text, entries };
@@ -593,7 +935,7 @@
   }
   function attachLumina(doc, options = {}) {
     const win = doc.defaultView;
-    let config = normalizeSettings(options.settings), disposed = false, frame = 0, sequence = 0;
+    let config = normalizeSettings(options.settings), disposed = false, frame = 0, sequence = 0, geometryEpoch = 0;
     const now = options.now ?? (() => win.performance.now());
     const registry = win.CSS?.highlights;
     const supported = Boolean(registry && win.Highlight && doc.createRange && win.Intl?.Segmenter);
@@ -613,16 +955,42 @@
     layer.dataset.luminaLayer = id;
     layer.setAttribute("aria-hidden", "true");
     doc.body.append(layer);
-    const visuals = /* @__PURE__ */ new Map(), nativeHandled = /* @__PURE__ */ new WeakSet();
+    const visuals = /* @__PURE__ */ new Map(), nativeHandled = /* @__PURE__ */ new WeakSet(), rangeCache = /* @__PURE__ */ new WeakMap();
+    let configRevision = 0;
+    const highlight = new win.Highlight();
+    let previousRanges = [];
+    function requestPaint() {
+      if (!frame && !disposed) frame = win.requestAnimationFrame(() => {
+        frame = 0;
+        paint();
+      });
+    }
+    function writeStyle(visual, values) {
+      for (const [key, value] of Object.entries(values)) if (visual.lastStyle[key] !== value) {
+        visual.span.style[key] = value;
+        visual.lastStyle[key] = value;
+      }
+    }
+    const resizeObserver = win.ResizeObserver ? new win.ResizeObserver(() => {
+      geometryEpoch++;
+      if (hasWork()) requestPaint();
+    }) : null;
     function dropRoot(root) {
+      resizeObserver?.unobserve(root);
       roots.get(root)?.layer?.remove();
       roots.delete(root);
+    }
+    const visualKeys = /* @__PURE__ */ new Set(["offset", "computedOffset", "easing", "composite", "opacity", "filter", "color", "backgroundColor", "textShadow", "boxShadow", "visibility"]);
+    function movingLayout() {
+      return (doc.getAnimations?.() ?? []).some((animation) => animation.playState === "running" && (animation.effect?.getKeyframes?.() ?? []).some((key) => Object.keys(key).some((name) => !visualKeys.has(name))));
     }
     function permitted() {
       return config.enabled && !media?.matches && !doc.hidden && (doc.getSelection()?.isCollapsed ?? true);
     }
     function clearPaint() {
       registry.delete(id);
+      highlight.clear();
+      previousRanges = [];
       for (const item of visuals.values()) item.span.remove();
       visuals.clear();
       if (frame) win.cancelAnimationFrame(frame);
@@ -656,7 +1024,7 @@
         flush();
         return;
       }
-      const time = now(), all = [];
+      const time = now(), all = [], dynamicGeometry = movingLayout();
       for (const [root, state] of roots) {
         if (!root.isConnected || !root.matches(STREAM)) {
           dropRoot(root);
@@ -667,10 +1035,21 @@
       const work = all.slice(-MAX_GLYPHS), keep = /* @__PURE__ */ new Set(), ranges = [];
       const geometry = /* @__PURE__ */ new Map(), computed = /* @__PURE__ */ new Map(), origins = /* @__PURE__ */ new Map(), prepared = [];
       for (const { glyph, state, root } of work) {
-        const found = glyphRange(doc, state.entries, glyph);
+        let cached = rangeCache.get(glyph);
+        if (!cached || cached.revision !== state.revision) {
+          cached = { revision: state.revision, found: glyphRange(doc, state.entries, glyph) };
+          rangeCache.set(glyph, cached);
+        }
+        const found = cached.found;
         if (!found) continue;
-        const lineRects = found.range.getClientRects?.();
-        if (lineRects?.length > 1 && Array.from(lineRects).some((rect) => Math.abs(rect.top - lineRects[0].top) > 2)) {
+        if (cached.geometryEpoch !== geometryEpoch || dynamicGeometry) {
+          const lineRects = found.range.getClientRects?.();
+          cached.multiline = lineRects?.length > 1 && Array.from(lineRects).some((rect) => Math.abs(rect.top - lineRects[0].top) > 2);
+          if (lineRects?.length === 1) cached.rect = lineRects[0];
+          else cached.rect = found.range.getBoundingClientRect?.();
+          cached.geometryEpoch = geometryEpoch;
+        }
+        if (cached.multiline) {
           if (!nativeHandled.has(glyph)) {
             nativeHandled.add(glyph);
             options.onNativeFallback?.(found.parent);
@@ -698,7 +1077,7 @@
             origins.set(root, origin);
           }
         }
-        prepared.push({ glyph, rect: found.range.getBoundingClientRect?.(), cs, clip, origin, destination: state.layer ?? layer });
+        prepared.push({ glyph, rect: cached.rect, cs, clip, origin, destination: state.layer ?? layer });
       }
       for (const { glyph, rect, cs, clip, origin, destination } of prepared) {
         let visual = visuals.get(glyph);
@@ -708,28 +1087,32 @@
           span2.textContent = glyph.text;
           span2.dataset.luminaGlyph = "";
           destination.append(span2);
-          visual = { span: span2, index: sequence++ };
+          visual = { span: span2, index: sequence++, lastStyle: {}, tintRevision: -1 };
           visuals.set(glyph, visual);
         }
         const { span, index } = visual;
         const elapsed = time - glyph.at;
         if (elapsed < 0) {
-          span.style.visibility = "hidden";
+          writeStyle(visual, { visibility: "hidden" });
           continue;
         }
         if (!rect || rect.width === 0 || rect.height === 0) {
-          span.style.visibility = "hidden";
+          writeStyle(visual, { visibility: "hidden" });
           continue;
         }
         if (rect.bottom <= clip.top || rect.top >= clip.bottom || rect.right <= clip.left || rect.left >= clip.right) {
-          span.style.visibility = "hidden";
+          writeStyle(visual, { visibility: "hidden" });
           continue;
         }
         const strength = config.intensity / 100;
         const progress = config.revealEnabled ? ease(bounded(elapsed / config.duration), config.easing) : 1;
-        const tint = accent(config, index), colorProgress = config.colorEnabled ? bounded(elapsed / config.colorDuration) : 1;
+        if (visual.tintRevision !== configRevision) {
+          visual.tint = accent(config, index);
+          visual.tintRevision = configRevision;
+        }
+        const tint = visual.tint, colorProgress = config.colorEnabled ? bounded(elapsed / config.colorDuration) : 1;
         const glow = config.glowEnabled ? (1 - bounded(elapsed / config.glowDuration)) * strength * config.glowStrength / 100 : 0;
-        Object.assign(span.style, {
+        writeStyle(visual, {
           visibility: "visible",
           left: `${rect.left - origin.left}px`,
           top: `${rect.top - origin.top}px`,
@@ -760,8 +1143,18 @@
         visual.span.remove();
         visuals.delete(glyph);
       }
-      if (ranges.length) registry.set(id, new win.Highlight(...ranges));
-      else registry.delete(id);
+      if (ranges.length) {
+        if (ranges.length !== previousRanges.length || ranges.some((range, i) => range !== previousRanges[i])) {
+          highlight.clear();
+          for (const range of ranges) highlight.add(range);
+          previousRanges = ranges;
+        }
+        if (registry.get(id) !== highlight) registry.set(id, highlight);
+      } else {
+        registry.delete(id);
+        previousRanges = [];
+        highlight.clear();
+      }
       if (all.length && !frame) frame = win.requestAnimationFrame(() => {
         frame = 0;
         paint();
@@ -778,8 +1171,9 @@
       }
       let state = roots.get(root);
       if (!state) {
-        state = { timeline: createTimeline(), entries: [] };
+        state = { timeline: createTimeline(), entries: [], revision: 0 };
         roots.set(root, state);
+        resizeObserver?.observe(root);
         if (root.hasAttribute("data-lumina-preview")) {
           state.layer = layer.cloneNode(false);
           state.layer.dataset.luminaLocal = "";
@@ -789,6 +1183,8 @@
       }
       const content = collect(doc, root);
       state.entries = content.entries;
+      state.revision++;
+      geometryEpoch++;
       appendText(state.timeline, content.text, now(), config);
       if (!permitted()) settle(state.timeline);
     }
@@ -798,7 +1194,8 @@
       const affected = /* @__PURE__ */ new Set();
       for (const record of records) {
         const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-        if (element?.closest("[data-lumina-layer]")) continue;
+        if (element?.closest("[data-lumina-layer],[data-lumina-buffer-ui]")) continue;
+        geometryEpoch++;
         const root = element?.closest(STREAM);
         if (root) affected.add(root);
         if (record.type === "attributes" && roots.has(element)) affected.add(element);
@@ -815,9 +1212,10 @@
       }
       if (!affected.size && !removed) return;
       for (const root of affected) scan(root);
-      paint();
+      if (hasWork()) requestPaint();
+      else clearPaint();
     });
-    observer.observe(doc.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-streaming"] });
+    observer.observe(doc.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-streaming", "data-lumina-buffering", "data-lumina-queued", "class", "style", "hidden"] });
     const onVisibility = () => {
       if (doc.hidden) flush();
     }, onSelection = () => {
@@ -827,30 +1225,35 @@
       if (media.matches) flush();
     };
     const onGeometry = () => {
-      if (hasWork()) paint();
+      geometryEpoch++;
+      if (hasWork()) requestPaint();
     };
     doc.addEventListener("visibilitychange", onVisibility);
     doc.addEventListener("selectionchange", onSelection);
     doc.addEventListener("scroll", onGeometry, true);
     win.addEventListener("resize", onGeometry);
+    doc.addEventListener("load", onGeometry, true);
+    doc.fonts?.addEventListener?.("loadingdone", onGeometry);
     media?.addEventListener?.("change", onMedia);
     return {
       supported,
       configure(value) {
         const wasEnabled = config.enabled;
         config = normalizeSettings(value);
+        configRevision++;
         if (!config.enabled) flush();
         else if (!wasEnabled) {
           for (const root of doc.querySelectorAll(STREAM)) {
             dropRoot(root);
             scan(root, true);
           }
-        } else if (hasWork()) paint();
+        } else if (hasWork()) requestPaint();
       },
       dispose() {
         if (disposed) return;
         disposed = true;
         observer.disconnect();
+        resizeObserver?.disconnect();
         flush();
         for (const root of roots.keys()) dropRoot(root);
         style.remove();
@@ -859,6 +1262,8 @@
         doc.removeEventListener("selectionchange", onSelection);
         doc.removeEventListener("scroll", onGeometry, true);
         win.removeEventListener("resize", onGeometry);
+        doc.removeEventListener("load", onGeometry, true);
+        doc.fonts?.removeEventListener?.("loadingdone", onGeometry);
         media?.removeEventListener?.("change", onMedia);
       }
     };
@@ -913,7 +1318,7 @@
 .lm-toggle{position:relative;display:flex;align-items:center;gap:10px;cursor:pointer;flex-shrink:0;font-size:11px;color:var(--lm-muted);font-weight:500}.lm-header>.lm-toggle{padding:8px 10px 8px 13px;background:var(--lm-soft);border:1px solid var(--lm-line);border-radius:24px}.lm-toggle input{position:absolute;right:0;width:34px;height:20px;opacity:0;cursor:pointer;margin:0;z-index:1}.lm-header>.lm-toggle input{right:10px}.lm-toggle i{position:relative;display:block;width:34px;height:20px;background:color-mix(in srgb,var(--lm-muted) 24%,var(--lm-bg));border-radius:20px;transition:background .2s}.lm-toggle i:after{content:'';position:absolute;width:14px;height:14px;left:3px;top:3px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .2s}.lm-toggle input:checked+i{background:var(--lm-accent)}.lm-toggle input:checked+i:after{transform:translateX(14px)}.lm-toggle input:focus-visible+i{outline:2px solid var(--lm-accent);outline-offset:4px}
 .lm-preview-card{position:relative;padding:19px 22px 13px;border:1px solid color-mix(in srgb,var(--lm-accent) 25%,var(--lm-line));border-radius:16px;background:radial-gradient(ellipse at 90% 0%,color-mix(in srgb,#ae8deb 9%,transparent),transparent 70%),linear-gradient(145deg,var(--lm-bg),var(--lm-soft));overflow:hidden;box-shadow:0 4px 22px #8274bc05}.lm-preview-top{position:relative;z-index:1}.lm-preview-label{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:600}.lm-preview-label>svg{color:var(--lm-accent)}.lm-preview-badge{font-size:9px;font-weight:400;color:var(--lm-accent);background:color-mix(in srgb,var(--lm-accent) 10%,var(--lm-bg));padding:2px 7px;border-radius:5px;margin-left:3px}.lm-preview-status{display:flex;align-items:center;gap:6px;color:var(--lm-muted);font-size:10px}.lm-preview-status i{width:5px;height:5px;border-radius:50%;background:var(--lm-muted);opacity:.4}.lm-preview-status i.is-playing{background:var(--lm-accent);opacity:1;box-shadow:0 0 7px #9b88de66}.lm-preview{height:190px;padding-top:24px;overflow:hidden}.lm-preview-markdown{font:400 18px/1.9 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;letter-spacing:.15px;color:var(--lm-text)}.lm-preview-bottom{padding-top:11px;border-top:1px solid color-mix(in srgb,var(--lm-accent) 12%,var(--lm-line))}.lm-preview-summary{display:flex;align-items:center;gap:0;color:var(--lm-muted);font-size:10px}.lm-preview-summary>span+span:before{content:'\xB7';margin:0 9px;color:var(--lm-muted);opacity:.4}.lm-page .lm-replay{font-size:10px;font-weight:500;color:var(--lm-accent);background:color-mix(in srgb,var(--lm-bg) 75%,transparent);border-color:color-mix(in srgb,var(--lm-accent) 22%,var(--lm-line));min-height:28px;padding:4px 9px}.lm-notice{font-size:11px;color:var(--lm-muted);padding:10px 13px;background:var(--lm-soft);border:1px solid var(--lm-line);border-radius:8px;margin-top:12px!important}
 .lm-presets{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:19px 0 27px;padding:0 2px}.lm-presets p,.lm-card-title p,.lm-master p,.lm-footnote p{font-size:10px;color:var(--lm-muted);margin-top:3px;line-height:1.65}.lm-preset-options{display:flex;gap:7px;flex-shrink:0}.lm-page .lm-preset{display:flex;align-items:center;gap:10px;text-align:left;padding:10px 14px;min-width:128px;border-radius:10px;position:relative}.lm-preset strong,.lm-preset small{display:block}.lm-preset strong{font-size:11px;font-weight:600}.lm-preset small{font-size:9px;color:var(--lm-muted);margin-top:2px}.lm-page .lm-preset.is-active{border-color:color-mix(in srgb,var(--lm-accent) 70%,var(--lm-line));background:var(--lm-soft);box-shadow:0 0 0 2px color-mix(in srgb,var(--lm-accent) 5%,transparent)}.lm-preset.is-active:after{content:'\u2713';position:absolute;top:5px;right:7px;font-size:9px;color:var(--lm-accent)}.lm-preset-orb{width:22px;height:22px;flex-shrink:0;border-radius:50%;background:radial-gradient(circle at 30% 25%,#efedf5,#a6a4b5);box-shadow:inset 0 0 0 1px #ffffff30,0 2px 6px #9a96ad22}.lm-orb-glow{background:radial-gradient(circle at 30% 20%,#eee5ff,#a491e7 60%,#7772c4);box-shadow:inset 0 0 0 1px #ffffff40,0 0 10px #a694e633}.lm-orb-aurora{background:conic-gradient(from 45deg,#a0a8ed,#edb4da,#b79ae7,#9bcde9,#a0a8ed);box-shadow:inset 0 0 0 1px #ffffff40,0 0 10px #ac92e433}
-.lm-section-label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:11px;font-size:11px}.lm-section-label>div{display:flex;align-items:center;gap:9px}.lm-section-label strong{font-weight:600}.lm-section-label>span{font-size:10px;color:var(--lm-muted)}.lm-section-label .lm-section-index{font:9px/1.5 ui-monospace,monospace;color:var(--lm-accent);border:1px solid var(--lm-line);border-radius:4px;padding:1px 5px;background:var(--lm-soft)}.lm-grid,.lm-scroll-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.lm-card{border:1px solid var(--lm-line);border-radius:12px;background:var(--lm-bg);overflow:hidden;transition:border-color .2s}.lm-card:hover{border-color:color-mix(in srgb,var(--lm-accent) 24%,var(--lm-line))}.lm-card-head{padding:16px 18px 13px;gap:10px;border-bottom:1px solid color-mix(in srgb,var(--lm-line) 65%,transparent)}.lm-step{display:grid;place-items:center;font:9px/1.2 ui-monospace,monospace;width:25px;height:25px;border:1px solid color-mix(in srgb,var(--lm-accent) 15%,var(--lm-line));border-radius:7px;color:var(--lm-accent);background:var(--lm-soft);flex-shrink:0}.lm-card-title{flex:1;min-width:0}.lm-card-title p{font-size:10px}.lm-card .lm-toggle>span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}.lm-card:has(fieldset:disabled) .lm-step{color:var(--lm-muted);background:var(--lm-bg)}.lm-fields{border:0;margin:0;padding:15px 18px 18px;min-width:0;display:flex;flex-direction:column;gap:17px}.lm-fields:disabled{opacity:.4}.lm-fields:disabled input,.lm-fields:disabled select{cursor:not-allowed}.lm-control{min-width:0}.lm-control-head{font-size:12px;margin-bottom:8px}.lm-control output{font:11px/1.5 ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--lm-muted);background:var(--lm-soft);border:1px solid color-mix(in srgb,var(--lm-line) 80%,transparent);padding:2px 7px;border-radius:5px;min-width:48px;text-align:right}.lm-control input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:4px;margin:4px 0 5px;background:linear-gradient(to right,var(--lm-accent) 0%,var(--lm-accent) var(--lm-range,0%),var(--lm-track) var(--lm-range,0%),var(--lm-track) 100%);border-radius:8px;cursor:pointer;outline-offset:6px}.lm-control input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;background:var(--lm-accent);border:2px solid var(--lm-bg);border-radius:50%;box-shadow:0 0 0 1px color-mix(in srgb,var(--lm-accent) 25%,transparent),0 1px 3px #0002;transition:box-shadow .15s}.lm-control input[type=range]::-webkit-slider-thumb:hover{box-shadow:0 0 0 4px color-mix(in srgb,var(--lm-accent) 14%,transparent)}.lm-control input[type=range]::-moz-range-thumb{width:9px;height:9px;border:2px solid var(--lm-bg);border-radius:50%;background:var(--lm-accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--lm-accent) 25%,transparent)}.lm-hint{font-size:10.5px;line-height:1.7;color:var(--lm-muted);margin-top:8px!important}.lm-select-row{font-size:11px;min-height:30px}.lm-select-row select{font-size:10px;min-height:30px;max-width:60%;padding:4px 8px}.lm-colors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.lm-colors>label{font-size:9px;color:var(--lm-muted);min-width:0}.lm-color{display:flex;align-items:center;gap:6px;padding:6px;border:1px solid var(--lm-line);border-radius:7px;margin-top:5px;min-height:32px}.lm-color input{appearance:none;border:0;padding:0;width:19px;height:19px;background:none;cursor:pointer;flex-shrink:0}.lm-color input::-webkit-color-swatch-wrapper{padding:0}.lm-color input::-webkit-color-swatch{border:1px solid #00000012;border-radius:5px}.lm-color code{font:9px/1.4 ui-monospace,monospace;color:var(--lm-muted)}.lm-master{display:flex;align-items:center;justify-content:space-between;gap:24px;border:1px solid var(--lm-line);border-radius:11px;background:var(--lm-soft);padding:16px 18px;margin-top:12px}.lm-master>.lm-control{width:38%;max-width:320px;flex-shrink:0}.lm-scroll-heading{margin-top:26px}.lm-scroll-grid .lm-card{height:100%}.lm-scroll-grid .lm-fields{gap:12px}
+.lm-section-label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:11px;font-size:11px}.lm-section-label>div{display:flex;align-items:center;gap:9px}.lm-section-label strong{font-weight:600}.lm-section-label>span{font-size:10px;color:var(--lm-muted)}.lm-section-label .lm-section-index{font:9px/1.5 ui-monospace,monospace;color:var(--lm-accent);border:1px solid var(--lm-line);border-radius:4px;padding:1px 5px;background:var(--lm-soft)}.lm-grid,.lm-scroll-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.lm-card{border:1px solid var(--lm-line);border-radius:12px;background:var(--lm-bg);overflow:hidden;transition:border-color .2s}.lm-card:hover{border-color:color-mix(in srgb,var(--lm-accent) 24%,var(--lm-line))}.lm-card-head{padding:16px 18px 13px;gap:10px;border-bottom:1px solid color-mix(in srgb,var(--lm-line) 65%,transparent)}.lm-step{display:grid;place-items:center;font:9px/1.2 ui-monospace,monospace;width:25px;height:25px;border:1px solid color-mix(in srgb,var(--lm-accent) 15%,var(--lm-line));border-radius:7px;color:var(--lm-accent);background:var(--lm-soft);flex-shrink:0}.lm-card-title{flex:1;min-width:0}.lm-card-title p{font-size:10px}.lm-card-head .lm-toggle>span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}.lm-card:has(fieldset:disabled) .lm-step{color:var(--lm-muted);background:var(--lm-bg)}.lm-fields{border:0;margin:0;padding:15px 18px 18px;min-width:0;display:flex;flex-direction:column;gap:17px}.lm-fields>.lm-toggle{justify-content:space-between}.lm-control:has(input:disabled){opacity:.45}.lm-fields:disabled{opacity:.4}.lm-fields:disabled input,.lm-fields:disabled select{cursor:not-allowed}.lm-control{min-width:0}.lm-control-head{font-size:12px;margin-bottom:8px}.lm-control output{font:11px/1.5 ui-monospace,SFMono-Regular,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--lm-muted);background:var(--lm-soft);border:1px solid color-mix(in srgb,var(--lm-line) 80%,transparent);padding:2px 7px;border-radius:5px;min-width:48px;text-align:right}.lm-control input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:4px;margin:4px 0 5px;background:linear-gradient(to right,var(--lm-accent) 0%,var(--lm-accent) var(--lm-range,0%),var(--lm-track) var(--lm-range,0%),var(--lm-track) 100%);border-radius:8px;cursor:pointer;outline-offset:6px}.lm-control input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;background:var(--lm-accent);border:2px solid var(--lm-bg);border-radius:50%;box-shadow:0 0 0 1px color-mix(in srgb,var(--lm-accent) 25%,transparent),0 1px 3px #0002;transition:box-shadow .15s}.lm-control input[type=range]::-webkit-slider-thumb:hover{box-shadow:0 0 0 4px color-mix(in srgb,var(--lm-accent) 14%,transparent)}.lm-control input[type=range]::-moz-range-thumb{width:9px;height:9px;border:2px solid var(--lm-bg);border-radius:50%;background:var(--lm-accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--lm-accent) 25%,transparent)}.lm-hint{font-size:10.5px;line-height:1.7;color:var(--lm-muted);margin-top:8px!important}.lm-select-row{font-size:11px;min-height:30px}.lm-select-row select{font-size:10px;min-height:30px;max-width:60%;padding:4px 8px}.lm-colors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.lm-colors>label{font-size:9px;color:var(--lm-muted);min-width:0}.lm-color{display:flex;align-items:center;gap:6px;padding:6px;border:1px solid var(--lm-line);border-radius:7px;margin-top:5px;min-height:32px}.lm-color input{appearance:none;border:0;padding:0;width:19px;height:19px;background:none;cursor:pointer;flex-shrink:0}.lm-color input::-webkit-color-swatch-wrapper{padding:0}.lm-color input::-webkit-color-swatch{border:1px solid #00000012;border-radius:5px}.lm-color code{font:9px/1.4 ui-monospace,monospace;color:var(--lm-muted)}.lm-master{display:flex;align-items:center;justify-content:space-between;gap:24px;border:1px solid var(--lm-line);border-radius:11px;background:var(--lm-soft);padding:16px 18px;margin-top:12px}.lm-master>.lm-control{width:38%;max-width:320px;flex-shrink:0}.lm-scroll-heading{margin-top:26px}.lm-scroll-grid .lm-card{height:100%}.lm-scroll-grid .lm-fields{gap:12px}
 .lm-footer{margin-top:23px;padding-top:18px;border-top:1px solid var(--lm-line);gap:16px}.lm-footnote strong{display:block;font-size:10px;font-weight:500}.lm-footnote strong:before{content:'\u2713';display:inline-block;color:var(--lm-accent);margin-right:6px}.lm-footer-actions{gap:6px;flex-wrap:wrap;flex-shrink:0}.lm-footer-actions button{font-size:10px;min-height:30px;padding:5px 9px}.lm-footer-actions button:last-of-type{color:var(--lm-muted);background:transparent;border-color:transparent}.lm-message{min-height:16px;font-size:10px;color:var(--lm-muted);margin-top:8px!important}.lm-version{text-align:right;font:9px/1.5 ui-monospace,monospace;color:var(--lm-muted);opacity:.55;margin-top:5px!important}
 @container lumina (max-width:720px){.lm-presets{align-items:flex-start;flex-direction:column;gap:10px}.lm-presets>div:first-child{display:flex;align-items:center;gap:12px}.lm-presets>div:first-child p{margin-top:0}.lm-preset-options{width:100%}.lm-page .lm-preset{flex:1;min-width:0}.lm-colors{gap:5px}.lm-color{gap:4px;padding:5px}.lm-color code{font-size:8px}.lm-summary-note{display:none}}
 @container lumina (max-width:560px){.lm-grid,.lm-scroll-grid{grid-template-columns:1fr}.lm-header>.lm-toggle>span{display:none}.lm-header>.lm-toggle{padding:8px;border-color:transparent;background:transparent}.lm-header>.lm-toggle input{right:8px}.lm-preview-card{padding:16px}.lm-preview{height:215px;padding-top:21px}.lm-preview-markdown{font-size:16px}.lm-page .lm-preset{padding:10px;gap:8px}.lm-preset small{font-size:9px}.lm-section-label>span{font-size:9px}.lm-colors{gap:9px}.lm-color code{font-size:10px}.lm-master{align-items:stretch;flex-direction:column;gap:12px}.lm-master>.lm-control{width:100%;max-width:none}.lm-footer{align-items:flex-start;flex-direction:column;gap:12px}}
@@ -986,7 +1391,7 @@
           "div",
           { className: "lm-control", key },
           h("div", { className: "lm-control-head" }, h("label", { htmlFor: id }, label), h("output", { htmlFor: id }, `${config[key]}${unit}`)),
-          h("input", { id, type: "range", min, max, step, value: config[key], style: { "--lm-range": `${(config[key] - min) / (max - min) * 100}%` }, onChange: (e) => update({ [key]: Number(e.target.value) }), "aria-label": label }),
+          h("input", { id, type: "range", min, max, step, value: config[key], disabled: config.bufferedOutput && key === "catchUp", style: { "--lm-range": `${(config[key] - min) / (max - min) * 100}%` }, onChange: (e) => update({ [key]: Number(e.target.value) }), "aria-label": label }),
           hint && h("p", { className: "lm-hint" }, hint)
         );
       }
@@ -1039,7 +1444,7 @@
           { className: "lm-preview-card", "aria-label": "\u5F53\u524D\u6548\u679C\u9884\u89C8" },
           h("div", { className: "lm-preview-top" }, h("div", { className: "lm-preview-label" }, h(Mark, { size: 15 }), h("span", null, "\u6548\u679C\u9884\u89C8"), h("span", { className: "lm-preview-badge" }, config.mode === "custom" ? "\u81EA\u5B9A\u4E49\u7EC4\u5408" : { soft: "\u67D4\u548C", glow: "\u6D41\u5149", aurora: "\u534E\u5F69" }[config.mode] ?? "\u81EA\u5B9A\u4E49\u7EC4\u5408")), h("span", { className: "lm-preview-status" }, h("i", { className: playing ? "is-playing" : "" }), playing ? "\u6B63\u5728\u6F14\u7ECE" : "\u6F14\u7ECE\u5B8C\u6210")),
           h("div", { className: "lm-preview", ref: preview, "data-lumina-preview": "" }, h("div", { className: "lm-preview-markdown markdown" }, h("p", { style: { whiteSpace: "pre-wrap" } }))),
-          h("div", { className: "lm-preview-bottom" }, h("div", { className: "lm-preview-summary" }, h("span", null, `${config.speed} \u5B57/\u79D2`), h("span", null, `\u5F3A\u5EA6 ${config.intensity}%`), h("span", { className: "lm-summary-note" }, "\u8C03\u6574\u53C2\u6570\u81EA\u52A8\u91CD\u64AD")), h("button", { type: "button", className: "lm-replay", onClick: () => setReplay((value) => value + 1) }, "\u21BB \u91CD\u64AD\u6548\u679C"))
+          h("div", { className: "lm-preview-bottom" }, h("div", { className: "lm-preview-summary" }, h("span", null, `${config.speed} \u5B57/\u79D2`), h("span", null, `\u5F3A\u5EA6 ${config.intensity}%`), h("span", { className: "lm-summary-note" }, config.bufferedOutput ? "\u5F02\u6B65\u5300\u901F \xB7 \u8C03\u6574\u81EA\u52A8\u91CD\u64AD" : "\u8C03\u6574\u53C2\u6570\u81EA\u52A8\u91CD\u64AD")), h("button", { type: "button", className: "lm-replay", onClick: () => setReplay((value) => value + 1) }, "\u21BB \u91CD\u64AD\u6548\u679C"))
         ),
         (!supported || reduced || !config.enabled) && h("p", { className: "lm-notice", role: "status" }, !supported ? "\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u6587\u672C\u9AD8\u4EAE API\uFF0C\u4FDD\u7559\u539F\u751F\u6587\u5B57\u663E\u793A\u3002" : reduced ? "\u7CFB\u7EDF\u5DF2\u5F00\u542F\u201C\u51CF\u5C11\u52A8\u6001\u6548\u679C\u201D\uFF0C\u5F53\u524D\u4F7F\u7528\u539F\u751F\u6587\u5B57\u663E\u793A\u3002" : "\u6548\u679C\u5DF2\u6682\u505C\uFF0C\u6B63\u6587\u4F7F\u7528\u539F\u751F\u6587\u5B57\u663E\u793A\uFF1B\u914D\u7F6E\u4ECD\u53EF\u8C03\u6574\u3002"),
         h(
@@ -1057,13 +1462,13 @@
           "div",
           { className: "lm-grid" },
           section("01", "\u5410\u5B57\u8282\u594F", "\u51B3\u5B9A\u6587\u5B57\u4F55\u65F6\u51FA\u73B0\u3002", "rhythmEnabled", [
+            h(Toggle, { label: "\u5F02\u6B65\u5300\u901F\u5410\u5B57", checked: config.bufferedOutput, onChange: (value) => update({ bufferedOutput: value }) }),
             range("speed", "\u5410\u5B57\u901F\u5EA6", 30, 180, 5, " \u5B57/\u79D2"),
             range("punctuationPause", "\u6807\u70B9\u505C\u987F", 0, 250, 5, " ms"),
-            range("catchUp", "\u6700\u5927\u8FFD\u8D76\u5EF6\u8FDF", 100, 1200, 20, " ms", "\u7A81\u53D1\u957F\u6587\u672C\u4F1A\u81EA\u52A8\u52A0\u901F\uFF0C\u907F\u514D\u79EF\u538B\u3002")
+            range("catchUp", "\u6700\u5927\u8FFD\u8D76\u5EF6\u8FDF", 100, 1200, 20, " ms", config.bufferedOutput ? "\u5300\u901F\u6A21\u5F0F\u6309\u5B57\u901F\u91CA\u653E\uFF0C\u4E0D\u538B\u7F29\u6392\u961F\u65F6\u95F4\u3002" : "\u7A81\u53D1\u957F\u6587\u672C\u4F1A\u81EA\u52A8\u52A0\u901F\uFF0C\u907F\u514D\u79EF\u538B\u3002")
           ]),
           section("02", "\u6587\u5B57\u5165\u573A", "\u51B3\u5B9A\u6BCF\u4E2A\u5B57\u600E\u6837\u843D\u5B9A\u3002", "revealEnabled", [
             range("duration", "\u5165\u573A\u65F6\u957F", 80, 1200, 20, " ms"),
-            range("offsetY", "\u4E0A\u6D6E\u8DDD\u79BB", 0, 16, 0.5, " px"),
             range("blur", "\u521D\u59CB\u6A21\u7CCA", 0, 8, 0.25, " px"),
             select("easing", "\u7F13\u52A8\u66F2\u7EBF", [["ease-out", "\u8F7B\u67D4\u51CF\u901F"], ["ease-in-out", "\u5E73\u6ED1\u8D77\u843D"], ["linear", "\u5300\u901F"]])
           ]),
@@ -1097,7 +1502,7 @@
           } }, "\u6062\u590D\u9ED8\u8BA4"), h("input", { ref: file, type: "file", accept: ".json,application/json", hidden: true, onChange: importConfig, "aria-label": "\u5BFC\u5165 Lumina \u914D\u7F6E" }))
         ),
         h("p", { className: "lm-message", role: "status", "aria-live": "polite" }, message),
-        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.5")
+        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.6")
       );
     }
     return { Page, Mark };
@@ -1111,11 +1516,13 @@
       const { Page, Mark } = createUI(React, store, window);
       return { inject: ["slots"], apply(ctx) {
         ctx.effect(() => {
+          const buffering = attachOutputBuffer(document, { settings: store.get() });
           const rich = attachRichGlow(document, { settings: store.get() });
           const engine = attachLumina(document, { settings: store.get(), onNativeFallback: (element) => rich.pulse(element) });
           const following = attachSmoothFollow(document, { settings: store.get() });
           const scrolling = attachSmoothScroll(document, { settings: store.get(), readerWrite: (element, operation) => following.readerWrite(element, operation) });
           const unsubscribe = store.subscribe(() => {
+            buffering.configure(store.get());
             engine.configure(store.get());
             rich.configure(store.get());
             scrolling.configure(store.get());
@@ -1127,6 +1534,7 @@
             unsubscribe();
             section?.();
             icon?.();
+            buffering.dispose();
             engine.dispose();
             rich.dispose();
             scrolling.dispose();

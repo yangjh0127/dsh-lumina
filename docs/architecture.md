@@ -2,6 +2,7 @@
 
 `dsh-lumina` is a client-only Cordis plugin. `index.js` is the host entry, `cordis.patch.yml` registers the bundle, and the generated `client.js` uses DSH’s module loader and host-provided React.
 
+- `src/buffer.js`: asynchronous presentation queue, reversible per-text-node source access and incremental-write compatibility; progressive structural visibility for rules and tables.
 - `src/core.js`: validated settings, Unicode-aware streaming timelines and backlog limits.
 - `src/engine.js`: temporary Range highlights and inert overlays for streaming prose. Markdown and original text nodes stay intact.
 - `src/rich.js`: native visual effects for code, formulas, thinking, tools and visual assets, preserving native syntax colors and layout.

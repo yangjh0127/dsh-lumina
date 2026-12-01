@@ -26,7 +26,7 @@ export function attachSmoothFollow(doc,options={}){
   if(state.readerWriting){cancel(state);state.write(top);return}
   if(blocked(state,top))return
   const difference=top-state.read()
-  const following=enabled()&&!state.paused&&!state.dragging&&now()>=state.hold&&state.flow.closest('[data-chat-following-tail]')&&state.flow.querySelector('[data-streaming="true"]')
+  const following=enabled()&&!state.paused&&!state.dragging&&now()>=state.hold&&state.flow.closest('[data-chat-following-tail]')&&state.flow.querySelector('[data-streaming="true"],[data-lumina-buffering]')
   if(following&&top>=maximum(state.element)-1&&difference>0&&difference<=Math.min(400,state.element.clientHeight*.9)){
    if(state.auto)state.auto.target=top
    else state.auto={target:top,time:now()}

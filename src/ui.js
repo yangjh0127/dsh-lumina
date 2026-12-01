@@ -53,7 +53,7 @@ export function createUI(React,store,win){
     function range(key,label,min,max,step,unit,hint){
       const id=`lm-${key}`
       return h('div',{className:'lm-control',key},h('div',{className:'lm-control-head'},h('label',{htmlFor:id},label),h('output',{htmlFor:id},`${config[key]}${unit}`)),
-        h('input',{id,type:'range',min,max,step,value:config[key],style:{'--lm-range':`${(config[key]-min)/(max-min)*100}%`},onChange:e=>update({[key]:Number(e.target.value)}),'aria-label':label}),hint&&h('p',{className:'lm-hint'},hint))
+        h('input',{id,type:'range',min,max,step,value:config[key],disabled:config.bufferedOutput&&key==='catchUp',style:{'--lm-range':`${(config[key]-min)/(max-min)*100}%`},onChange:e=>update({[key]:Number(e.target.value)}),'aria-label':label}),hint&&h('p',{className:'lm-hint'},hint))
     }
     function select(key,label,items){return h('label',{className:'lm-select-row'},h('span',null,label),h('select',{value:config[key],'aria-label':label,onChange:e=>update({[key]:e.target.value})},items.map(([value,text])=>h('option',{key:value,value},text))))}
     function section(number,title,subtitle,enable,children){return h('section',{className:'lm-card','data-part':enable},
@@ -82,7 +82,7 @@ export function createUI(React,store,win){
       h('section',{className:'lm-preview-card','aria-label':'当前效果预览'},
         h('div',{className:'lm-preview-top'},h('div',{className:'lm-preview-label'},h(Mark,{size:15}),h('span',null,'效果预览'),h('span',{className:'lm-preview-badge'},config.mode==='custom'?'自定义组合':({soft:'柔和',glow:'流光',aurora:'华彩'}[config.mode]??'自定义组合'))),h('span',{className:'lm-preview-status'},h('i',{className:playing?'is-playing':''}),playing?'正在演绎':'演绎完成')),
         h('div',{className:'lm-preview',ref:preview,'data-lumina-preview':''},h('div',{className:'lm-preview-markdown markdown'},h('p',{style:{whiteSpace:'pre-wrap'}}))),
-        h('div',{className:'lm-preview-bottom'},h('div',{className:'lm-preview-summary'},h('span',null,`${config.speed} 字/秒`),h('span',null,`强度 ${config.intensity}%`),h('span',{className:'lm-summary-note'},'调整参数自动重播')),h('button',{type:'button',className:'lm-replay',onClick:()=>setReplay(value=>value+1)},'↻ 重播效果'))),
+        h('div',{className:'lm-preview-bottom'},h('div',{className:'lm-preview-summary'},h('span',null,`${config.speed} 字/秒`),h('span',null,`强度 ${config.intensity}%`),h('span',{className:'lm-summary-note'},config.bufferedOutput?'异步匀速 · 调整自动重播':'调整参数自动重播')),h('button',{type:'button',className:'lm-replay',onClick:()=>setReplay(value=>value+1)},'↻ 重播效果'))),
       (!supported||reduced||!config.enabled)&&h('p',{className:'lm-notice',role:'status'},!supported?'当前浏览器不支持文本高亮 API，保留原生文字显示。':reduced?'系统已开启“减少动态效果”，当前使用原生文字显示。':'效果已暂停，正文使用原生文字显示；配置仍可调整。'),
       h('section',{className:'lm-presets','aria-label':'效果预设'},h('div',null,h('h2',null,'选择预设'),h('p',null,'一键开始，也可以自由组合。')),
         h('div',{className:'lm-preset-options'},...[
@@ -91,11 +91,11 @@ export function createUI(React,store,win){
       h('div',{className:'lm-section-label'},h('div',null,h('span',{className:'lm-section-index'},'01'),h('strong',null,'文字效果')),h('span',null,'四个模块，独立开关，自由叠加')),
       h('div',{className:'lm-grid'},
         section('01','吐字节奏','决定文字何时出现。','rhythmEnabled',[
-          range('speed','吐字速度',30,180,5,' 字/秒'),range('punctuationPause','标点停顿',0,250,5,' ms'),
-          range('catchUp','最大追赶延迟',100,1200,20,' ms','突发长文本会自动加速，避免积压。'),
+          h(Toggle,{label:'异步匀速吐字',checked:config.bufferedOutput,onChange:value=>update({bufferedOutput:value})}),range('speed','吐字速度',30,180,5,' 字/秒'),range('punctuationPause','标点停顿',0,250,5,' ms'),
+          range('catchUp','最大追赶延迟',100,1200,20,' ms',config.bufferedOutput?'匀速模式按字速释放，不压缩排队时间。':'突发长文本会自动加速，避免积压。'),
         ]),
         section('02','文字入场','决定每个字怎样落定。','revealEnabled',[
-          range('duration','入场时长',80,1200,20,' ms'),range('offsetY','上浮距离',0,16,.5,' px'),
+          range('duration','入场时长',80,1200,20,' ms'),
           range('blur','初始模糊',0,8,.25,' px'),select('easing','缓动曲线',[['ease-out','轻柔减速'],['ease-in-out','平滑起落'],['linear','匀速']]),
         ]),
         section('03','流光配色','给新字一段短暂的色彩。','colorEnabled',[
@@ -113,7 +113,7 @@ export function createUI(React,store,win){
       h('footer',{className:'lm-footer'},h('div',{className:'lm-footnote'},h('strong',null,'配置已自动保存在此浏览器'),h('p',null,'导出配置，随时带到另一台设备。')),
         h('div',{className:'lm-footer-actions'},h('button',{type:'button',onClick:exportConfig},'导出配置'),h('button',{type:'button',onClick:()=>file.current.click()},'导入配置'),h('button',{type:'button',onClick:()=>{store.reset();setMessage('已恢复流光默认效果。')}},'恢复默认'),h('input',{ref:file,type:'file',accept:'.json,application/json',hidden:true,onChange:importConfig,'aria-label':'导入 Lumina 配置'}))),
       h('p',{className:'lm-message',role:'status','aria-live':'polite'},message),
-      h('p',{className:'lm-version'},'dsh-lumina · 0.1.5'))
+      h('p',{className:'lm-version'},'dsh-lumina · 0.1.6'))
   }
   return {Page,Mark}
 }

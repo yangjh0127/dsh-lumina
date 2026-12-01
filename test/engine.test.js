@@ -103,3 +103,22 @@ test('preview-local layers are removed on stop, repeated replay and disposal',as
   assert.equal(t.win.document.querySelectorAll('[data-lumina-layer]').length,0)
   t.close()
 })
+test('stable animation frames reuse text ranges instead of allocating them every frame',async()=>{
+ const t=setup(markup);let allocations=0
+ const create=t.win.document.createRange.bind(t.win.document);t.win.document.createRange=()=>{allocations++;return create()}
+ t.win.document.querySelector('p').firstChild.appendData('流光');await t.sync()
+ for(let time=16;time<=160;time+=16)t.advance(time)
+ assert.ok(allocations<=2,'expected 2 cached glyph ranges, allocated '+allocations)
+ t.close()
+})
+test('cached geometry refreshes on scroll and while native layout animations are moving',async()=>{
+ const t=setup(markup);let left=10,measurements=0
+ t.win.Range.prototype.getBoundingClientRect=()=>{measurements++;return {left,top:20,right:left+20,bottom:40,width:20,height:20}}
+ t.win.document.querySelector('p').firstChild.appendData('新');await t.sync();t.advance(16)
+ const glyph=t.win.document.querySelector('[data-lumina-glyph]');assert.equal(glyph.style.left,'10px')
+ const initial=measurements;t.advance(32);assert.equal(measurements,initial)
+ left=30;t.win.document.dispatchEvent(new t.win.Event('scroll'));t.advance(48);assert.equal(glyph.style.left,'30px')
+ t.win.document.getAnimations=()=>[{playState:'running',effect:{getKeyframes:()=>[{transform:'translateX(10px)'}]}}]
+ left=50;t.advance(64);assert.equal(glyph.style.left,'50px')
+ t.close()
+})

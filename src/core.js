@@ -1,6 +1,6 @@
 export const DEFAULTS = Object.freeze({
   enabled:true,mode:'glow',speed:90,intensity:65,smoothScroll:true,scrollDuration:180,smoothFollow:true,followDuration:240,
-  rhythmEnabled:true,catchUp:300,punctuationPause:45,
+  rhythmEnabled:true,bufferedOutput:true,catchUp:300,punctuationPause:45,
   revealEnabled:true,duration:340,offsetY:3,blur:2,easing:'ease-out',
   colorEnabled:true,colorMode:'gradient',colorA:'#7c8cff',colorB:'#c084fc',colorC:'#f0a6db',colorDuration:550,colorSpread:12,
   glowEnabled:true,glowRadius:10,glowDuration:600,glowStrength:60,
@@ -27,7 +27,7 @@ export function normalizeSettings(input) {
     speed:clamp(value.speed,30,180,DEFAULTS.speed),
     intensity:clamp(value.intensity,0,100,DEFAULTS.intensity),
   }
-  for (const key of ['rhythmEnabled','revealEnabled','colorEnabled','glowEnabled','smoothScroll','smoothFollow']) result[key]=typeof value[key]==='boolean'?value[key]:DEFAULTS[key]
+  for (const key of ['rhythmEnabled','revealEnabled','colorEnabled','glowEnabled','smoothScroll','smoothFollow','bufferedOutput']) result[key]=typeof value[key]==='boolean'?value[key]:DEFAULTS[key]
   for (const [key,min,max] of [
     ['followDuration',80,600],['scrollDuration',80,400],['catchUp',100,1200],['punctuationPause',0,250],['duration',80,1200],['offsetY',0,16],['blur',0,8],
     ['colorDuration',100,1600],['colorSpread',2,40],['glowRadius',0,24],['glowDuration',100,1600],['glowStrength',0,100],
