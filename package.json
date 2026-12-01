@@ -19,7 +19,9 @@
     "src",
     "test",
     "scripts",
-    "docs"
+    "docs",
+    "assets/icon-180.png",
+    "screenshots.json"
   ],
   "license": "MIT",
   "engines": {
@@ -65,5 +67,6 @@
     "streaming",
     "animation",
     "smooth-scroll"
-  ]
+  ],
+  "icon": "assets/icon-180.png"
 }
