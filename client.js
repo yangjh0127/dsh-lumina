@@ -1,4 +1,4 @@
-/* dsh-lumina 0.1.7 | MIT | generated from src/ */
+/* dsh-lumina 0.1.8 | MIT | generated from src/ */
 (() => {
   // src/core.js
   var DEFAULTS = Object.freeze({
@@ -1791,7 +1791,7 @@
         h(
           "header",
           { className: "lm-header" },
-          h("div", { className: "lm-brand" }, h("div", { className: "lm-brand-mark" }, h(Mark, { size: 28 })), h("div", null, h("p", { className: "lm-eyebrow" }, "DSH LUMINA"), h("h1", null, "\u6D41\u5149\u5410\u5B57"), h("p", { className: "lm-subtitle" }, "\u8BA9\u6BCF\u4E00\u4E2A\u5B57\uFF0C\u4EE5\u4F60\u7684\u65B9\u5F0F\u51FA\u73B0\u3002"))),
+          h("div", { className: "lm-brand" }, h("div", { className: "lm-brand-mark" }, h(Mark, { size: 28 })), h("div", null, h("p", { className: "lm-eyebrow" }, "DSH LUMINA"), h("h1", null, "\u6D41\u5149"), h("p", { className: "lm-subtitle" }, "\u8BA9\u6BCF\u4E00\u4E2A\u5B57\uFF0C\u4EE5\u4F60\u7684\u65B9\u5F0F\u51FA\u73B0\u3002"))),
           h(Toggle, { label: "\u542F\u7528\u5410\u5B57\u6548\u679C", checked: config.enabled, onChange: (value) => update({ enabled: value }) })
         ),
         h(
@@ -1856,7 +1856,7 @@
           } }, "\u6062\u590D\u9ED8\u8BA4"), h("input", { ref: file, type: "file", accept: ".json,application/json", hidden: true, onChange: importConfig, "aria-label": "\u5BFC\u5165 Lumina \u914D\u7F6E" }))
         ),
         h("p", { className: "lm-message", role: "status", "aria-live": "polite" }, message),
-        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.7")
+        h("p", { className: "lm-version" }, "dsh-lumina \xB7 0.1.8")
       );
     }
     return { Page, Mark };
@@ -1884,7 +1884,7 @@
             scrolling.configure(store.get());
             following.configure(store.get());
           });
-          const section = ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: "dsh-lumina", order: 45, label: () => "\u6D41\u5149\u5410\u5B57" }, Page));
+          const section = ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: "dsh-lumina", order: 45, label: () => "\u6D41\u5149" }, Page));
           const icon = ctx.slots.inject("settings.section.icon", () => ctx.slots.register({ name: "settings.section.icon", id: "dsh-lumina" }, Mark));
           return () => {
             unsubscribe();

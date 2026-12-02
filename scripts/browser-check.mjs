@@ -21,7 +21,7 @@ const page=await browser.newPage({viewport:{width:1100,height:1000},deviceScaleF
 const errors=[];page.on('pageerror',error=>errors.push(error.message))
 try{
   await page.goto(address)
-  await page.getByRole('heading',{name:'流光吐字',exact:true}).waitFor()
+  await page.getByRole('heading',{name:'流光',exact:true}).waitFor()
   assert.equal(await page.locator('[data-part]').count(),4)
   assert.equal(await page.getByRole('slider',{name:'标点停顿',exact:true}).count(),0)
   const initial=await page.evaluate(()=>({preview:document.querySelector('.lm-preview-card').getBoundingClientRect().top,parts:document.querySelector('.lm-grid').getBoundingClientRect().top,highlights:!!CSS.highlights}))
@@ -215,7 +215,7 @@ try{
   await page.keyboard.press('End')
   assert.equal(await page.getByRole('slider',{name:'吐字速度',exact:true}).inputValue(),'180')
   await page.reload()
-  await page.getByRole('heading',{name:'流光吐字',exact:true}).waitFor()
+  await page.getByRole('heading',{name:'流光',exact:true}).waitFor()
   assert.equal(await page.locator('#lm-duration').isDisabled(),true)
   assert.equal(await page.locator('#lm-speed').inputValue(),'180')
   const config={plugin:'dsh-lumina',version:1,settings:{enabled:true,speed:115,colorA:'#11aacc',glowEnabled:false}}

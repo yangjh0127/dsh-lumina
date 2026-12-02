@@ -77,7 +77,7 @@ export function createUI(React,store,win){
       finally{event.target.value=''}
     }
     return h('div',{className:'lm-page','data-lumina-ui':true},h('style',null,uiCss),
-      h('header',{className:'lm-header'},h('div',{className:'lm-brand'},h('div',{className:'lm-brand-mark'},h(Mark,{size:28})),h('div',null,h('p',{className:'lm-eyebrow'},'DSH LUMINA'),h('h1',null,'流光吐字'),h('p',{className:'lm-subtitle'},'让每一个字，以你的方式出现。'))),
+      h('header',{className:'lm-header'},h('div',{className:'lm-brand'},h('div',{className:'lm-brand-mark'},h(Mark,{size:28})),h('div',null,h('p',{className:'lm-eyebrow'},'DSH LUMINA'),h('h1',null,'流光'),h('p',{className:'lm-subtitle'},'让每一个字，以你的方式出现。'))),
         h(Toggle,{label:'启用吐字效果',checked:config.enabled,onChange:value=>update({enabled:value})})),
       h('section',{className:'lm-preview-card','aria-label':'当前效果预览'},
         h('div',{className:'lm-preview-top'},h('div',{className:'lm-preview-label'},h(Mark,{size:15}),h('span',null,'效果预览'),h('span',{className:'lm-preview-badge'},config.mode==='custom'?'自定义组合':({soft:'柔和',glow:'流光',aurora:'华彩'}[config.mode]??'自定义组合'))),h('span',{className:'lm-preview-status'},h('i',{className:playing?'is-playing':''}),playing?'正在演绎':'演绎完成')),
@@ -113,7 +113,7 @@ export function createUI(React,store,win){
       h('footer',{className:'lm-footer'},h('div',{className:'lm-footnote'},h('strong',null,'配置已自动保存在此浏览器'),h('p',null,'导出配置，随时带到另一台设备。')),
         h('div',{className:'lm-footer-actions'},h('button',{type:'button',onClick:exportConfig},'导出配置'),h('button',{type:'button',onClick:()=>file.current.click()},'导入配置'),h('button',{type:'button',onClick:()=>{store.reset();setMessage('已恢复流光默认效果。')}},'恢复默认'),h('input',{ref:file,type:'file',accept:'.json,application/json',hidden:true,onChange:importConfig,'aria-label':'导入 Lumina 配置'}))),
       h('p',{className:'lm-message',role:'status','aria-live':'polite'},message),
-      h('p',{className:'lm-version'},'dsh-lumina · 0.1.7'))
+      h('p',{className:'lm-version'},'dsh-lumina · 0.1.8'))
   }
   return {Page,Mark}
 }
